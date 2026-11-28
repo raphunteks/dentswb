@@ -1,11 +1,11 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v5.4 — SMART PORTFOLIO ALLOCATOR + ANTI-RP0 SYNC)
+--  FlopTradingAI_Standalone.lua (v5.5 — MOBILE TOUCH + ZERO-BLANK SYNC)
 --  Glassmorphism FLOP Trading Terminal (4 Tab Sederhana)
---  + Smart Portfolio Allocator v5.4: Bagi modal otomatis sesuai sisa
---    slot & total ekuitas (anti ALL-IN 1 koin!) + Diversifikasi Sektor
---    + Jalur Grafik Tinggi-Rendah 12J (Swing Low & S1 uptrend/diskon)
---  + Anti-Rp0 Bulletproof Sync: Validasi ketat ST.akunData, cache harga
---    terakhir, HP pulse retry ber-cooldown & KPI 100% klop HP FLOP
+--  + Mobile Touch Overhaul v5.5: Semua tombol pakai .Activated +
+--    Row Pooling Pasar & Analisa (0 kedip/batal tap) + Dompet Anti-Blank
+--    + Timeout 5d InvokeServer + Normalisasi Akun FlopApp + Isolasi Boot
+--  + Smart Portfolio Allocator v5.4b: Prioritas HIGH > MEDIUM > LOW
+--    hingga 18 aset (0=UNL) + Jalur Grafik Tinggi-Rendah 12J
 --  + Quant Telemetry v5.3: Ring Buffer 180t + Regime/ACF/S-R/BB
 --    + Cross-Market Breadth 19 Aset + Koridor 60d ±1σ Anti-Halusinasi
 --  + Hermes-Style Long Learner: Auto-tulis & pelajari terus-menerus
@@ -15,7 +15,6 @@
 --  + 1-Klik Bagikan Sinyal (Kirim Discord + Copy ke Teman)
 --  + Smart Unlimited Profit (Min 500M, Max 0 = Unlimited Ride!
 --    Kunci untung seketika sebelum DROP jauh + Anti-Jual Minus)
---  + Prioritas HIGH -> MEDIUM -> LOW Risk + Smart Average-Down Terukur
 --  + Hybrid AI 9Router Background Validator (0 Lag, 3-Combo)
 --  + Heartbeat Timer 60d + Mode Latihan + Auto-TopUp + Reconnect
 --  + Discord Webhook Reporter ("Trading Notifier")
@@ -170,6 +169,7 @@ local ST = {
 	FlopBeritaRemote = nil,
 	PeringkatTrader  = nil,
 	lastHpPulseTs    = 0,
+	lastSyncErr      = nil,
 	lastGoodPrices   = {},
 	FALLBACK_BERITA  = {
 		GRNG = { naik = { "Minyak goreng turun, tukang gorengan borong.", "Influencer bilang to the moon." }, turun = { "Isu gorengan bikin batuk viral.", "Paus misterius jual semua." } },
@@ -269,9 +269,11 @@ local UI = {
 	styleBtns  = {},
 	groupBtns  = {},
 	sizeBtns   = {},
-	numBoxes   = {},
-	rpBoxes    = {},
-	toggles    = {},
+	numBoxes         = {},
+	rpBoxes          = {},
+	toggles          = {},
+	assetRowPool     = {},
+	assetRowOrderSig = "",
 }
 
 local F = {}
@@ -483,7 +485,13 @@ function F.loadConfig()
 	if C.sizingMode ~= "agentic" and C.sizingMode ~= "manual" then C.sizingMode = "agentic" end
 	if not STYLES[C.stylePreset] then C.stylePreset = "sultan" end
 	if C.assetGroup ~= "semua" and C.assetGroup ~= "kripto" and C.assetGroup ~= "saham" and C.assetGroup ~= "cepat" then C.assetGroup = "semua" end
-	if type(sv.models) == "table" and #sv.models > 0 then C.models = sv.models end
+	if type(sv.models) == "table" and #sv.models > 0 then
+		local cleanM = {}
+		for _, m in ipairs(sv.models) do
+			if type(m) == "string" and F.trim(m) ~= "" then table.insert(cleanM, F.trim(m)) end
+		end
+		if #cleanM > 0 then C.models = cleanM end
+	end
 
 	for _, k in ipairs({ "webhookEnabled", "webhookOnTrade", "webhookOnRank", "autoRunReconnect", "autoRejoinOnError", "autoTrade", "paperTrade", "autoTopUp", "autoRotateStale", "noSellAtLoss", "allowDca" }) do
 		if type(sv[k]) == "boolean" then C[k] = sv[k] end
@@ -1090,6 +1098,12 @@ end
 
 function F.readSultanBoard()
 	local list, myRank = {}, nil
+	if not ST.PeringkatTrader then
+		pcall(function()
+			local pr = S.ReplicatedStorage:FindFirstChild("Peringkat")
+			if pr then ST.PeringkatTrader = pr:FindFirstChild("Trader") end
+		end)
+	end
 	if ST.PeringkatTrader and type(ST.PeringkatTrader.Value) == "string" then
 		local ok, dec = pcall(function() return S.HttpService:JSONDecode(ST.PeringkatTrader.Value) end)
 		if ok and type(dec) == "table" then
@@ -1932,57 +1946,90 @@ function F.triggerBgAiValidation(assetId, contextLabel)
 end
 
 ------------------- EKSEKUSI BELI / JUAL / DOMPET (+ MODE LATIHAN) -------------------
+local function normalizeAkun(tbl)
+	if type(tbl) ~= "table" then return nil end
+	local hasField = (tbl.saldo ~= nil) or (tbl.aset ~= nil) or (tbl.masuk ~= nil) or (tbl.riwayat ~= nil) or (tbl.modal ~= nil) or (tbl.v ~= nil)
+	if not hasField then return nil end
+	tbl.saldo   = tonumber(tbl.saldo) or 0
+	tbl.masuk   = tonumber(tbl.masuk) or 0
+	tbl.aset    = type(tbl.aset) == "table" and tbl.aset or {}
+	tbl.modal   = type(tbl.modal) == "table" and tbl.modal or {}
+	tbl.riwayat = type(tbl.riwayat) == "table" and tbl.riwayat or {}
+	return tbl
+end
+
 function F.invokeFlop(action, ...)
 	if not ST.FlopRemote then
 		F.initGameRefs()
 		if not ST.FlopRemote then
 			pcall(function()
-				local rem = S.ReplicatedStorage:WaitForChild("Remotes", 5)
-				if rem then ST.FlopRemote = rem:WaitForChild("Flop", 5) end
+				local rem = S.ReplicatedStorage:WaitForChild("Remotes", 3)
+				if rem then ST.FlopRemote = rem:WaitForChild("Flop", 3) end
 			end)
 		end
 	end
-	if not ST.FlopRemote then return nil, "Remote Flop belum ditemukan" end
+	if not ST.FlopRemote then
+		ST.lastSyncErr = "Remote Flop tidak ditemukan"
+		return nil, ST.lastSyncErr
+	end
 
-	-- Auto-lepas kunci jika panggilan sebelumnya macet > 10 detik
-	if ST.remoteBusy and (os.clock() - ST.remoteBusySince) > 10 then
+	-- Auto-lepas kunci jika panggilan sebelumnya macet > 6 detik
+	if ST.remoteBusy and (os.clock() - ST.remoteBusySince) > 6 then
 		ST.remoteBusy = false
 	end
-	-- Untuk permintaan sinkron akun, tunggu sebentar jika remote sedang dipakai order
 	if ST.remoteBusy and action == "akun" then
-		for _ = 1, 25 do
+		for _ = 1, 20 do
 			if not ST.remoteBusy then break end
 			task.wait(0.1)
 		end
 	end
 	if ST.remoteBusy then return nil, "Sedang memproses order lain" end
 
+	-- Wrapper Timeout 5 Detik: InvokeServer TIDAK PERNAH bisa membekukan thread boot/UI saat AFK/lockscreen!
 	ST.remoteBusy = true
 	ST.remoteBusySince = os.clock()
-	local ok, res = pcall(ST.FlopRemote.InvokeServer, ST.FlopRemote, action, ...)
+	local args = { ... }
+	local done, ok, res = false, false, nil
+	task.spawn(function()
+		ok, res = pcall(ST.FlopRemote.InvokeServer, ST.FlopRemote, action, table.unpack(args))
+		done = true
+	end)
+	local t0 = os.clock()
+	while not done and (os.clock() - t0) < 5.0 do
+		task.wait(0.05)
+	end
 	ST.remoteBusy = false
 
+	if not done then
+		ST.lastSyncErr = "Server FLOP timeout (>5d)"
+		return nil, ST.lastSyncErr
+	end
 	if not ok then
-		return nil, "Invoke error: " .. tostring(res)
+		ST.lastSyncErr = "Invoke err: " .. tostring(res):sub(1, 50)
+		return nil, ST.lastSyncErr
 	end
 	if type(res) ~= "table" then
-		return nil, "Respon server tidak valid (" .. type(res) .. ")"
+		ST.lastSyncErr = "Respon server: " .. tostring(res):sub(1, 40)
+		return nil, ST.lastSyncErr
 	end
 
-	-- Validasi KETAT agar ST.akunData TIDAK PERNAH tertimpa respon parsial/kosong (Anti-Rp0!)
+	-- Terima & normalisasi format resmi FlopApp { ok = true, akun = {...} } maupun langsung { saldo = ..., aset = ... }
 	local gotAkun = false
 	local cand = type(res.akun) == "table" and res.akun or res
-	if type(cand) == "table" and type(cand.saldo) == "number" and type(cand.aset) == "table" then
-		ST.akunData = cand
+	local norm = normalizeAkun(cand)
+	if norm then
+		ST.akunData = norm
+		ST.lastSyncErr = nil
 		gotAkun = true
 	end
 
-	-- Sesuai FlopApp asli: jika action "akun" sudah menerima tabel akun valid, anggap sukses walau res.ok nil
 	if action == "akun" and gotAkun then
 		return res, nil
 	end
 	if res.ok == false or (not res.ok and not gotAkun) then
-		return res, tostring(res.pesan or "Ditolak server")
+		local msg = tostring(res.pesan or "Ditolak server")
+		if action == "akun" then ST.lastSyncErr = msg end
+		return res, msg
 	end
 	return res, nil
 end
@@ -1990,12 +2037,13 @@ end
 function F.refreshAkun(silent)
 	if C.paperTrade then
 		if not ST.paperAkun then F.loadPaper() end
+		ST.lastSyncErr = nil
 		return true
 	end
+	F.initGameRefs()
 	local _, err = F.invokeFlop("akun")
-	-- Fallback dari source HpClient: jika akun belum tersinkron & "akun" gagal, pulse Hp:FireServer("buka", true) (cooldown 12d, bukan 1x permanen!)
+	-- Fallback dari source HpClient: jika akun belum tersinkron & "akun" gagal, pulse Hp:FireServer("buka", true) (cooldown 12d)
 	if err and ST.akunData == nil and (os.clock() - (ST.lastHpPulseTs or 0)) >= 12 then
-		if not ST.HpRemote then F.initGameRefs() end
 		if ST.HpRemote then
 			ST.lastHpPulseTs = os.clock()
 			pcall(function() ST.HpRemote:FireServer("buka", true) end)
@@ -2005,9 +2053,11 @@ function F.refreshAkun(silent)
 		end
 	end
 	if err then
+		ST.lastSyncErr = tostring(err)
 		if not silent then F.pushLog("Sync akun gagal: " .. tostring(err)) end
 		return false
 	end
+	ST.lastSyncErr = nil
 	ST.dirtyTabs.market = true; ST.dirtyTabs.auto = true; ST.dirtyTabs.dompet = true
 	if not ST.bootLoggedAkun and ST.akunData then
 		ST.bootLoggedAkun = true
@@ -2718,6 +2768,13 @@ local function New(cls, props, children)
 	return o
 end
 
+-- Helper tombol universal Mobile Touch & PC Mouse (.Activated seperti FlopApp asli — anti batal tap di ScrollingFrame!)
+local function bindClick(btn, fn)
+	if not btn or type(fn) ~= "function" then return end
+	pcall(function() btn.Active = true; btn.Selectable = true end)
+	btn.Activated:Connect(fn)
+end
+
 local function tw(obj, dur, props)
 	S.TweenService:Create(obj, TweenInfo.new(dur, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), props):Play()
 end
@@ -2750,6 +2807,9 @@ function F.switchPage(id)
 	if UI.gui and UI.gui.Parent then
 		if next(ST.hargaMap) == nil then
 			pcall(function() F.readMarketSnapshot(); F.evaluateAll(false) end)
+		end
+		if id == "dompet" and not C.paperTrade and ST.akunData == nil then
+			F.scheduleAkunSync(true)
 		end
 		ST.dirtyTabs[id] = true
 		local okR, errR = pcall(F.refreshAllUI, false)
@@ -2829,16 +2889,17 @@ end
 ------------------- 4 TAB SEDERHANA -------------------
 function F.buildMarketPage(pMarket)
 	local leftCol = New("Frame", { Size = UDim2.new(0.41, -5, 1, 0), BackgroundTransparency = 1, Parent = pMarket })
-	local filterRow = New("Frame", { Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, Parent = leftCol })
+	local filterRow = New("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, ZIndex = 4, Parent = leftCol })
 	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 3), Parent = filterRow })
 
 	for _, fn in ipairs({ "Semua", "Kripto", "Saham", "Global", "Valas", "Punyaku" }) do
 		local fb = New("TextButton", {
-			Size = UDim2.new(1 / 6, -3, 1, 0), BackgroundColor3 = T.Card, BackgroundTransparency = 0.25,
-			BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 8, TextColor3 = T.Text, Text = fn, Parent = filterRow,
+			Size = UDim2.new(1 / 6, -3, 1, 0), BackgroundColor3 = T.Card, BackgroundTransparency = 0.22,
+			BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Text, Text = fn, ZIndex = 5, Parent = filterRow,
 		}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
-		fb.MouseButton1Click:Connect(function()
+		bindClick(fb, function()
 			ST.activeFilter = fn
+			UI.assetRowOrderSig = ""
 			if fn == "Punyaku" and not C.paperTrade and ST.akunData == nil then
 				task.spawn(function() F.refreshAkun(false); if ST.alive then F.refreshAllUI(false) end end)
 			end
@@ -2847,23 +2908,23 @@ function F.buildMarketPage(pMarket)
 		UI.filterBtns[fn] = fb
 	end
 
-	local sortRow = New("Frame", { Position = UDim2.fromOffset(0, 26), Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Parent = leftCol })
-	New("TextLabel", { Size = UDim2.fromOffset(44, 20), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "URUT:", Parent = sortRow })
+	local sortRow = New("Frame", { Position = UDim2.fromOffset(0, 30), Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, ZIndex = 4, Parent = leftCol })
+	New("TextLabel", { Size = UDim2.fromOffset(42, 22), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "URUT:", Parent = sortRow })
 	for idx, sn in ipairs({ "Peluang", "Diskon", "12 Jam", "Nilai" }) do
 		local sb = New("TextButton", {
-			Position = UDim2.fromOffset(44 + (idx - 1) * 60, 0), Size = UDim2.fromOffset(56, 19),
-			BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.3, BorderSizePixel = 0,
-			Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Text, Text = sn, Parent = sortRow,
+			Position = UDim2.fromOffset(42 + (idx - 1) * 60, 0), Size = UDim2.fromOffset(56, 21),
+			BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.25, BorderSizePixel = 0,
+			Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Text, Text = sn, ZIndex = 5, Parent = sortRow,
 		}, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
-		sb.MouseButton1Click:Connect(function() ST.activeSort = sn; F.refreshAllUI(false) end)
+		bindClick(sb, function() ST.activeSort = sn; UI.assetRowOrderSig = ""; F.refreshAllUI(false) end)
 		UI.sortBtns[sn] = sb
 	end
 
-	local listFrame = makeGlassCard(leftCol, { Position = UDim2.fromOffset(0, 50), Size = UDim2.new(1, 0, 1, -50) })
+	local listFrame = makeGlassCard(leftCol, { Position = UDim2.fromOffset(0, 56), Size = UDim2.new(1, 0, 1, -56) })
 	UI.assetScroll = New("ScrollingFrame", {
 		Position = UDim2.fromOffset(5, 5), Size = UDim2.new(1, -10, 1, -10), BackgroundTransparency = 1,
 		BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Lime,
-		AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = listFrame,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.fromOffset(0, 0), Parent = listFrame,
 	}, { New("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }) })
 
 	local rightCard = makeGlassCard(pMarket, { Position = UDim2.new(0.41, 5, 0, 0), Size = UDim2.new(0.59, -5, 1, 0) })
@@ -2912,7 +2973,7 @@ function F.buildMarketPage(pMarket)
 	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 3), Parent = pctH })
 	for _, pct in ipairs({ 25, 50, 75, 100 }) do
 		local pb = New("TextButton", { Size = UDim2.new(0.25, -3, 1, 0), BackgroundColor3 = T.Card, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Lime, Text = pct .. "%", Parent = pctH }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
-		pb.MouseButton1Click:Connect(function()
+		bindClick(pb, function()
 			local acc = F.getActiveAccount()
 			if ST.orderMode == "beli" then
 				ST.orderNominalRp = math.floor(((acc and acc.saldo) or 0) * pct / 100)
@@ -2938,8 +2999,8 @@ function F.buildMarketPage(pMarket)
 		ST.sellAllFlag = false
 		F.updateOrderPreview()
 	end)
-	UI.btnModeBeli.MouseButton1Click:Connect(function() ST.orderMode = "beli"; ST.sellAllFlag = false; F.updateOrderPreview() end)
-	UI.btnModeJual.MouseButton1Click:Connect(function() ST.orderMode = "jual"; ST.sellAllFlag = false; F.updateOrderPreview() end)
+	bindClick(UI.btnModeBeli, function() ST.orderMode = "beli"; ST.sellAllFlag = false; F.updateOrderPreview() end)
+	bindClick(UI.btnModeJual, function() ST.orderMode = "jual"; ST.sellAllFlag = false; F.updateOrderPreview() end)
 end
 
 function F.buildAutoPage(pAuto)
@@ -2960,7 +3021,7 @@ function F.buildAutoPage(pAuto)
 		end
 		paint()
 		UI.toggles[key] = paint
-		btn.MouseButton1Click:Connect(function()
+		bindClick(btn, function()
 			C[key] = not C[key]; paint(); F.saveConfig()
 			F.pushLog(title .. ": " .. (C[key] and "AKTIF" or "MATI"))
 			if onChange then onChange(C[key]) end
@@ -2991,7 +3052,7 @@ function F.buildAutoPage(pAuto)
 	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), Parent = bRow })
 	for _, bDef in ipairs({ { id = "fast", lbl = "Otomatis Cepat (Gratis)" }, { id = "ai", lbl = "Pakai AI 9Router" } }) do
 		local b = New("TextButton", { Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Text, Text = bDef.lbl, Parent = bRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
-		b.MouseButton1Click:Connect(function() C.brainMode = bDef.id; F.saveConfig(); F.syncControls(); F.pushLog("Analisa -> " .. bDef.lbl) end)
+		bindClick(b, function() C.brainMode = bDef.id; F.saveConfig(); F.syncControls(); F.pushLog("Analisa -> " .. bDef.lbl) end)
 		UI.brainBtns[bDef.id] = b
 	end
 
@@ -3003,7 +3064,7 @@ function F.buildAutoPage(pAuto)
 	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), Parent = gRow })
 	for _, gd in ipairs({ { id = "cepat", lbl = "6 Aset Cepat" }, { id = "kripto", lbl = "Kripto" }, { id = "saham", lbl = "Saham/Global" }, { id = "semua", lbl = "Semua" } }) do
 		local b = New("TextButton", { Size = UDim2.new(0.25, -3, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Text, Text = gd.lbl, Parent = gRow }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
-		b.MouseButton1Click:Connect(function() C.assetGroup = gd.id; F.saveConfig(); F.syncControls(); F.refreshAllUI() end)
+		bindClick(b, function() C.assetGroup = gd.id; F.saveConfig(); F.syncControls(); F.refreshAllUI() end)
 		UI.groupBtns[gd.id] = b
 	end
 
@@ -3013,7 +3074,7 @@ function F.buildAutoPage(pAuto)
 	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), Parent = sRow })
 	for _, sk in ipairs({ "aman", "seimbang", "sultan" }) do
 		local b = New("TextButton", { Size = UDim2.new(1 / 3, -3, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Text, Text = "Gaya: " .. STYLES[sk].label, Parent = sRow }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
-		b.MouseButton1Click:Connect(function() F.applyStyle(sk) end)
+		bindClick(b, function() F.applyStyle(sk) end)
 		UI.styleBtns[sk] = b
 	end
 
@@ -3025,13 +3086,13 @@ function F.buildAutoPage(pAuto)
 	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 3), Parent = szRow })
 	for _, sd in ipairs({ { id = "agentic", lbl = "Agentic", w = 0.28 }, { id = "25", lbl = "25%", w = 0.18 }, { id = "50", lbl = "50%", w = 0.18 }, { id = "75", lbl = "75%", w = 0.18 }, { id = "100", lbl = "100%", w = 0.18 } }) do
 		local b = New("TextButton", { Size = UDim2.new(sd.w, -3, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Text, Text = sd.lbl, Parent = szRow }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
-		b.MouseButton1Click:Connect(function()
+		bindClick(b, function()
 			if sd.id == "agentic" then
 				C.sizingMode = "agentic"
-				F.pushLog("Modal Beli -> Agentic Smart (otomatis 25/50/75/100% sesuai validitas)")
+				F.pushLog("Modal Beli -> Agentic Smart (Tier HIGH > MED > LOW)")
 			else
 				C.sizingMode = "manual"
-				C.orderPct = tonumber(sd.id) or 50
+				C.orderPct = tonumber(sd.id) or 25
 				F.pushLog("Modal Beli -> Manual " .. C.orderPct .. "%")
 			end
 			F.saveConfig(); F.syncControls(); F.refreshAllUI()
@@ -3163,7 +3224,7 @@ function F.buildConfigPage(pCfg)
 		end
 		paint()
 		UI.toggles[key] = paint
-		btn.MouseButton1Click:Connect(function() C[key] = not C[key]; paint(); F.saveConfig() end)
+		bindClick(btn, function() C[key] = not C[key]; paint(); F.saveConfig() end)
 	end
 
 	UI.cfgUrlBox       = addInp("9ROUTER URL (Sudah terisi)", C.baseUrl, "https://9router.dentsweb.my.id/v1")
@@ -3234,7 +3295,7 @@ function F.buildUI()
 	UI.tickBarFill = New("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = T.Lime, BorderSizePixel = 0, ZIndex = 6, Parent = tickBg })
 
 	local function mkHBtn(rOff, w, txt, bg, tc)
-		return New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -rOff, 0.5, 0), Size = UDim2.fromOffset(w, 24), BackgroundColor3 = bg, BackgroundTransparency = 0.15, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = tc or T.Text, Text = txt, Parent = header }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+		return New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -rOff, 0.5, 0), Size = UDim2.fromOffset(w, 24), BackgroundColor3 = bg, BackgroundTransparency = 0.15, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = tc or T.Text, Text = txt, ZIndex = 8, Active = true, Parent = header }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
 	end
 	UI.btnClose   = mkHBtn(12, 26, "X", T.Red, Color3.new(1, 1, 1))
 	UI.btnHide    = mkHBtn(44, 26, "-", T.CardSoft, T.Text)
@@ -3285,20 +3346,29 @@ function F.buildUI()
 		{ id = "dompet", label = "Dompet & Riwayat" },
 		{ id = "config", label = "Pengaturan" },
 	}) do
-		local b = New("TextButton", { LayoutOrder = idx, Size = UDim2.new(0.25, -5, 1, 0), BackgroundColor3 = T.Card, BackgroundTransparency = 0.30, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 11, TextColor3 = T.Text, Text = def.label, Parent = navRow }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.78 }) })
+		local b = New("TextButton", { LayoutOrder = idx, Size = UDim2.new(0.25, -5, 1, 0), BackgroundColor3 = T.Card, BackgroundTransparency = 0.30, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 11, TextColor3 = T.Text, Text = def.label, ZIndex = 5, Parent = navRow }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.78 }) })
 		local pg = New("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, Parent = pHost })
-		b.MouseButton1Click:Connect(function() F.switchPage(def.id) end)
+		bindClick(b, function() F.switchPage(def.id) end)
 		UI.navBtns[def.id] = b
 		UI.pages[def.id] = pg
 	end
 
-	F.buildMarketPage(UI.pages.market)
-	F.buildAutoPage(UI.pages.auto)
-	F.buildWalletHistoryPage(UI.pages.dompet)
-	F.buildConfigPage(UI.pages.config)
-	F.bindActions()
-	F.syncControls()
-	F.switchPage("auto")
+	-- Isolasi tiap sub-builder dalam pcall agar 1 error kecil TIDAK PERNAH mematikan Heartbeat / Init / Tab lain!
+	for _, step in ipairs({
+		{ "MarketPage", function() F.buildMarketPage(UI.pages.market) end },
+		{ "AutoPage",   function() F.buildAutoPage(UI.pages.auto) end },
+		{ "DompetPage", function() F.buildWalletHistoryPage(UI.pages.dompet) end },
+		{ "ConfigPage", function() F.buildConfigPage(UI.pages.config) end },
+		{ "BindAct",    F.bindActions },
+		{ "SyncCtrl",   F.syncControls },
+		{ "SwitchInit", function() F.switchPage("auto") end },
+	}) do
+		local okS, errS = pcall(step[2])
+		if not okS then
+			warn("[FlopAI] UI step " .. step[1] .. " err:", errS)
+			ST.lastSyncErr = step[1] .. ": " .. tostring(errS):sub(1, 45)
+		end
+	end
 end
 
 ------------------- RENDERER GRAFIK & HALAMAN -------------------
@@ -3453,81 +3523,109 @@ function F.refreshDetail()
 end
 
 function F.refreshWalletAndHistory(kpi)
-	for _, ch in ipairs(UI.holdingsScroll:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
+	kpi = kpi or F.computeKPIs()
 	local acc = F.getActiveAccount()
-	local count = 0
-	if acc and type(acc.aset) == "table" then
-		for id, qtyRaw in pairs(acc.aset) do
-			local qty = tonumber(qtyRaw) or 0
-			if qty > 0 then
-				count += 1
-				local _, sp = F.getBuySellPrice(id)
-				local val = qty * (sp or 0)
-				local modal = (acc.modal and tonumber(acc.modal[id])) or val
-				local pnl = val - modal
-				local pct = modal > 0 and (pnl / modal * 100) or 0
-				local row = New("Frame", { LayoutOrder = count, Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.42, BorderSizePixel = 0, Parent = UI.holdingsScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
-				New("TextLabel", { Position = UDim2.fromOffset(8, 2), Size = UDim2.new(0.55, 0, 0, 15), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = id .. "  " .. F.maskOr(F.formatRp(val)), Parent = row })
-				New("TextLabel", { Position = UDim2.fromOffset(8, 17), Size = UDim2.new(0.68, 0, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = pnl >= 0 and T.Green or T.Red, Text = ("%s%s (%+.1f%%)"):format(pnl >= 0 and "+" or "", F.maskOr(F.formatRp(pnl)), pct), Parent = row })
-				local sb = New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(48, 22), BackgroundColor3 = T.Red, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = Color3.new(1, 1, 1), Text = "JUAL", Parent = row }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
-				sb.MouseButton1Click:Connect(function()
-					task.spawn(function()
-						local ok, msg = F.executeSellUnit(id, qty, true, "Jual Manual")
-						F.notify("Jual " .. id, ok and "Berhasil dijual!" or tostring(msg), 3)
-						if ST.alive then F.refreshAllUI() end
+	if UI.walletBalanceLbl and UI.walletBalanceLbl.Parent then
+		local flopTxt = kpi.isSynced and F.maskOr(F.formatRp(kpi.saldo)) or ("Sync... (" .. tostring(ST.lastSyncErr or "tunggu") .. ")")
+		UI.walletBalanceLbl.Text = ("%s | Dompet: %s | Saldo FLOP: %s"):format(
+			C.paperTrade and "[LATIHAN]" or "AKUN ASLI", F.maskOr(F.formatRp(F.getWalletUang())), flopTxt
+		)
+	end
+
+	-- 1. Aset yang dipegang (explicit CanvasSize agar 100% tampil di Mobile!)
+	if UI.holdingsScroll and UI.holdingsScroll.Parent then
+		for _, ch in ipairs(UI.holdingsScroll:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
+		local count = 0
+		if acc and type(acc.aset) == "table" then
+			for id, qtyRaw in pairs(acc.aset) do
+				local qty = tonumber(qtyRaw) or 0
+				if qty > 0 then
+					count += 1
+					local _, sp = F.getBuySellPrice(id)
+					local val = qty * (sp or 0)
+					local modal = (acc.modal and tonumber(acc.modal[id])) or val
+					local pnl = val - modal
+					local pct = modal > 0 and (pnl / modal * 100) or 0
+					local row = New("Frame", { LayoutOrder = count, Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.42, BorderSizePixel = 0, Parent = UI.holdingsScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+					New("TextLabel", { Position = UDim2.fromOffset(8, 2), Size = UDim2.new(0.55, 0, 0, 15), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = id .. "  " .. F.maskOr(F.formatRp(val)), Parent = row })
+					New("TextLabel", { Position = UDim2.fromOffset(8, 17), Size = UDim2.new(0.68, 0, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = pnl >= 0 and T.Green or T.Red, Text = ("%s%s (%+.1f%%)"):format(pnl >= 0 and "+" or "", F.maskOr(F.formatRp(pnl)), pct), Parent = row })
+					local sb = New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(48, 22), BackgroundColor3 = T.Red, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = Color3.new(1, 1, 1), Text = "JUAL", ZIndex = 4, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+					bindClick(sb, function()
+						task.spawn(function()
+							local ok, msg = F.executeSellUnit(id, qty, true, "Jual Manual")
+							F.notify("Jual " .. id, ok and "Berhasil dijual!" or tostring(msg), 3)
+							if ST.alive then F.refreshAllUI() end
+						end)
 					end)
-				end)
+				end
 			end
 		end
-	end
-	if count == 0 then
-		New("TextLabel", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = T.Muted, Text = "Belum ada aset yang dipegang.", Parent = UI.holdingsScroll })
+		if count == 0 then
+			local emptyMsg = (not kpi.isSynced)
+				and ("Menyinkronkan aset akun FLOP... " .. (ST.lastSyncErr and ("(" .. ST.lastSyncErr .. ")") or "Klik REFRESH"))
+				or "Belum ada aset yang dipegang."
+			New("TextLabel", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true, TextColor3 = T.Muted, Text = emptyMsg, Parent = UI.holdingsScroll })
+		end
+		UI.holdingsScroll.CanvasSize = UDim2.fromOffset(0, math.max(36, count * 38 + 8))
 	end
 
-	UI.walletBalanceLbl.Text = ("%s | Dompet: %s | Saldo FLOP: %s"):format(
-		C.paperTrade and "[LATIHAN]" or "AKUN ASLI", F.maskOr(F.formatRp(F.getWalletUang())), F.maskOr(F.formatRp(kpi.saldo))
-	)
-
-	for _, ch in ipairs(UI.historyScroll:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
-	local riw = (acc and acc.riwayat) or {}
-	if #riw == 0 then
-		New("TextLabel", { Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = T.Muted, Text = "Belum ada transaksi.", Parent = UI.historyScroll })
-	else
-		for i = 1, math.min(20, #riw) do
-			local tx = riw[i]
-			local j = tx.j or "?"
-			local title = (j == "beli" and ("Beli " .. tostring(tx.id))) or (j == "jual" and ("Jual " .. tostring(tx.id))) or (j == "isi" and "Top Up") or (j == "tarik" and "Tarik") or tostring(j)
-			local isIn = (j == "jual" or j == "isi" or j == "kerja")
-			local row = New("Frame", { LayoutOrder = i, Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.5, BorderSizePixel = 0, Parent = UI.historyScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
-			New("TextLabel", { Position = UDim2.fromOffset(6, 0), Size = UDim2.new(0.58, 0, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = title .. " • " .. F.formatRelTime(tx.t), TextTruncate = Enum.TextTruncate.AtEnd, Parent = row })
-			New("TextLabel", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 0), Size = UDim2.new(0.40, 0, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = isIn and T.Green or T.Text, Text = F.maskOr((isIn and "+" or "-") .. F.formatRp(tx.rp or 0)), Parent = row })
+	-- 2. Riwayat transaksi
+	if UI.historyScroll and UI.historyScroll.Parent then
+		for _, ch in ipairs(UI.historyScroll:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
+		local riw = (acc and acc.riwayat) or {}
+		if #riw == 0 then
+			New("TextLabel", { Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = T.Muted, Text = kpi.isSynced and "Belum ada transaksi." or "Menunggu sinkronisasi akun...", Parent = UI.historyScroll })
+			UI.historyScroll.CanvasSize = UDim2.fromOffset(0, 28)
+		else
+			local showN = math.min(20, #riw)
+			for i = 1, showN do
+				local tx = riw[i]
+				local j = tx.j or "?"
+				local title = (j == "beli" and ("Beli " .. tostring(tx.id))) or (j == "jual" and ("Jual " .. tostring(tx.id))) or (j == "isi" and "Top Up") or (j == "tarik" and "Tarik") or tostring(j)
+				local isIn = (j == "jual" or j == "isi" or j == "kerja")
+				local row = New("Frame", { LayoutOrder = i, Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.5, BorderSizePixel = 0, Parent = UI.historyScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+				New("TextLabel", { Position = UDim2.fromOffset(6, 0), Size = UDim2.new(0.58, 0, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = title .. " • " .. F.formatRelTime(tx.t), TextTruncate = Enum.TextTruncate.AtEnd, Parent = row })
+				New("TextLabel", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 0), Size = UDim2.new(0.40, 0, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = isIn and T.Green or T.Text, Text = F.maskOr((isIn and "+" or "-") .. F.formatRp(tx.rp or 0)), Parent = row })
+			end
+			UI.historyScroll.CanvasSize = UDim2.fromOffset(0, showN * 25 + 6)
 		end
 	end
 
-	for _, ch in ipairs(UI.beritaScroll:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
-	if #ST.beritaList == 0 then
-		New("TextLabel", { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextColor3 = T.Muted, Text = "Belum ada berita dari server saat ini (auto-muncul saat berita keluar).", Parent = UI.beritaScroll })
-	else
-		for i = 1, math.min(12, #ST.beritaList) do
-			local b = ST.beritaList[i]
-			local up = (b.a or 0) > 0
-			local alasan = F.getBeritaAlasan(b)
-			local btn = New("TextButton", { LayoutOrder = i, Size = UDim2.new(1, 0, 0, 24), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.5, BorderSizePixel = 0, Text = "", Parent = UI.beritaScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
-			New("TextLabel", { Position = UDim2.fromOffset(6, 0), Size = UDim2.new(1, -12, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = up and T.Green or T.Red, Text = ("%s %s%.1f%% — %s"):format(tostring(b.id), up and "+" or "-", math.abs(b.p or 0), alasan), TextTruncate = Enum.TextTruncate.AtEnd, Parent = btn })
-			btn.MouseButton1Click:Connect(function() ST.selectedAsset = b.id; F.switchPage("market"); F.refreshAllUI(false) end)
+	-- 3. Berita pasar (klik langsung buka aset)
+	if UI.beritaScroll and UI.beritaScroll.Parent then
+		for _, ch in ipairs(UI.beritaScroll:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
+		if #ST.beritaList == 0 then
+			New("TextLabel", { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextColor3 = T.Muted, Text = "Belum ada berita dari server saat ini (auto-muncul saat berita keluar).", Parent = UI.beritaScroll })
+			UI.beritaScroll.CanvasSize = UDim2.fromOffset(0, 32)
+		else
+			local showB = math.min(12, #ST.beritaList)
+			for i = 1, showB do
+				local b = ST.beritaList[i]
+				local up = (b.a or 0) > 0
+				local alasan = F.getBeritaAlasan(b)
+				local btn = New("TextButton", { LayoutOrder = i, Size = UDim2.new(1, 0, 0, 24), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.5, BorderSizePixel = 0, Text = "", ZIndex = 4, Parent = UI.beritaScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+				New("TextLabel", { Position = UDim2.fromOffset(6, 0), Size = UDim2.new(1, -12, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = up and T.Green or T.Red, Text = ("%s %s%.1f%% — %s"):format(tostring(b.id), up and "+" or "-", math.abs(b.p or 0), alasan), TextTruncate = Enum.TextTruncate.AtEnd, Parent = btn })
+				bindClick(btn, function() ST.selectedAsset = b.id; F.switchPage("market"); F.refreshAllUI(false) end)
+			end
+			UI.beritaScroll.CanvasSize = UDim2.fromOffset(0, showB * 27 + 6)
 		end
 	end
 
-	for _, ch in ipairs(UI.sultanScroll:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
-	local board = F.readSultanBoard()
-	if #board == 0 then
-		New("TextLabel", { Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = T.Muted, Text = "Papan Sultan belum termuat.", Parent = UI.sultanScroll })
-	else
-		for i, r in ipairs(board) do
-			local isMe = (r.id == S.LocalPlayer.UserId)
-			local f = New("Frame", { LayoutOrder = i, Size = UDim2.new(1, 0, 0, 20), BackgroundColor3 = isMe and T.Lime or T.CardSoft, BackgroundTransparency = isMe and 0.78 or 0.55, BorderSizePixel = 0, Parent = UI.sultanScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
-			New("TextLabel", { Position = UDim2.fromOffset(6, 0), Size = UDim2.new(0.58, 0, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = isMe and T.Lime or T.Text, Text = ("#%d %s"):format(i, tostring(r.nama or "?")), TextTruncate = Enum.TextTruncate.AtEnd, Parent = f })
-			New("TextLabel", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 0), Size = UDim2.new(0.40, 0, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = T.Green, Text = "+" .. F.formatRp(r.nilai or 0), Parent = f })
+	-- 4. Top 10 Sultan Trader (auto-lookup Peringkat.Trader!)
+	if UI.sultanScroll and UI.sultanScroll.Parent then
+		for _, ch in ipairs(UI.sultanScroll:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
+		local board = F.readSultanBoard()
+		if #board == 0 then
+			New("TextLabel", { Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = T.Muted, Text = "Papan Sultan belum termuat.", Parent = UI.sultanScroll })
+			UI.sultanScroll.CanvasSize = UDim2.fromOffset(0, 26)
+		else
+			for i, r in ipairs(board) do
+				local isMe = (r.id == S.LocalPlayer.UserId)
+				local f = New("Frame", { LayoutOrder = i, Size = UDim2.new(1, 0, 0, 20), BackgroundColor3 = isMe and T.Lime or T.CardSoft, BackgroundTransparency = isMe and 0.78 or 0.55, BorderSizePixel = 0, Parent = UI.sultanScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+				New("TextLabel", { Position = UDim2.fromOffset(6, 0), Size = UDim2.new(0.58, 0, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = isMe and T.Lime or T.Text, Text = ("#%d %s"):format(i, tostring(r.nama or "?")), TextTruncate = Enum.TextTruncate.AtEnd, Parent = f })
+				New("TextLabel", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 0), Size = UDim2.new(0.40, 0, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = T.Green, Text = "+" .. F.formatRp(r.nilai or 0), Parent = f })
+			end
+			UI.sultanScroll.CanvasSize = UDim2.fromOffset(0, #board * 23 + 6)
 		end
 	end
 end
@@ -3538,6 +3636,7 @@ local function safeNum(x, def)
 	return n
 end
 
+-- Row Pooling v5.5: JANGAN hancurkan tombol tiap refresh agar tap jari di Mobile TIDAK PERNAH batal/hilang!
 function F.renderMarketTab(acc)
 	for fn, b in pairs(UI.filterBtns) do
 		local on = (fn == ST.activeFilter); b.BackgroundColor3 = on and T.Lime or T.Card; b.TextColor3 = on and T.Ink or T.Text
@@ -3546,16 +3645,10 @@ function F.renderMarketTab(acc)
 		local on = (sn == ST.activeSort); b.BackgroundColor3 = on and T.Cyan or T.CardSoft; b.TextColor3 = on and T.Ink or T.Text
 	end
 
-	for _, ch in ipairs(UI.assetScroll:GetChildren()) do
-		if ch:IsA("GuiObject") then ch:Destroy() end
-	end
-
 	local activeList = F.getActiveAssets()
-	-- Jika FlopHarga belum sempat terbaca, tampilkan seluruh katalog aset fallback agar daftar tidak kosong
 	local sourceList = #activeList > 0 and activeList or ST.ASET_LIST
 	local list = {}
 	if ST.activeFilter == "Punyaku" then
-		-- Subtab Punyaku AKURAT 100%: HANYA tampilkan aset dari acc.aset yang benar-benar dibeli (qty > 0)!
 		local seen = {}
 		if acc and type(acc.aset) == "table" then
 			for id, qtyRaw in pairs(acc.aset) do
@@ -3587,45 +3680,83 @@ function F.renderMarketTab(acc)
 		return safeNum(ia and ia.score, 0) > safeNum(ib and ib.score, 0)
 	end)
 
-	if #list == 0 then
-		local emptyTxt = ST.activeFilter == "Punyaku"
-			and (acc == nil and "Sedang menyinkronkan akun FLOP... (atau klik REFRESH)" or "Belum ada aset yang dibeli di akun FLOP.")
-			or "Menunggu data harga pasar..."
-		New("TextLabel", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextColor3 = T.Muted, Text = emptyTxt, Parent = UI.assetScroll })
+	local ids = {}
+	for i, a in ipairs(list) do ids[i] = a.id end
+	local orderSig = ST.activeFilter .. "|" .. table.concat(ids, ",")
+	local needRebuild = (orderSig ~= UI.assetRowOrderSig) or (#list == 0)
+	if not needRebuild then
+		for _, a in ipairs(list) do
+			local p = UI.assetRowPool[a.id]
+			if not p or not p.row or not p.row.Parent then needRebuild = true; break end
+		end
 	end
 
-	for idx, a in ipairs(list) do
-		local info = ST.analysisById[a.id]
-		local isSel = (a.id == ST.selectedAsset)
-		local owned = (acc and acc.aset and tonumber(acc.aset[a.id])) or 0
-		local row = New("TextButton", {
-			LayoutOrder = idx, Size = UDim2.new(1, 0, 0, 38),
-			BackgroundColor3 = isSel and Color3.fromRGB(40, 56, 98) or T.CardSoft,
-			BackgroundTransparency = isSel and 0.12 or 0.45, BorderSizePixel = 0, Text = "", Parent = UI.assetScroll,
-		}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIStroke", { Thickness = 1, Color = isSel and T.Lime or (owned > 0 and T.Cyan or T.Stroke), Transparency = isSel and 0.2 or (owned > 0 and 0.55 or 0.82) }) })
-		New("Frame", { Position = UDim2.fromOffset(6, 14), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = ASSET_COLORS[a.id] or T.Lime, BorderSizePixel = 0, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
-		local showPrice = (info and info.price) or F.getAssetPrice(a.id) or a.dasar or 0
-		local titleTxt = owned > 0 and (a.id .. " [MILIKMU]  " .. F.formatRp(showPrice)) or (a.id .. "  " .. F.formatRp(showPrice))
-		New("TextLabel", { Position = UDim2.fromOffset(20, 3), Size = UDim2.new(0.64, -16, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = owned > 0 and T.Lime or T.Text, Text = titleTxt, TextTruncate = Enum.TextTruncate.AtEnd, Parent = row })
-		local subTxt, subCol
-		if owned > 0 then
-			local _, sp = F.getBuySellPrice(a.id)
-			local val = owned * (sp or showPrice)
-			local modal = (acc and acc.modal and tonumber(acc.modal[a.id])) or val
-			local pnl = val - modal
-			subTxt = ("Nilai %s (%s%s)"):format(F.maskOr(F.formatRp(val)), pnl >= 0 and "+" or "", F.maskOr(F.formatRp(pnl)))
-			subCol = pnl >= 0 and T.Green or T.Red
-		else
-			local c12 = info and info.chg12h or 0
-			local disk = info and info.diskonPct or 0
-			subTxt = ("12J: %+.1f%% • %s"):format(c12, disk >= 1 and ("Diskon " .. string.format("%.0f%%", disk)) or (F.isBreakoutValid(info) and "Breakout!" or "Normal"))
-			subCol = c12 >= 0 and T.Green or T.Red
+	if needRebuild then
+		for _, ch in ipairs(UI.assetScroll:GetChildren()) do
+			if ch:IsA("GuiObject") then ch:Destroy() end
 		end
-		New("TextLabel", { Position = UDim2.fromOffset(20, 20), Size = UDim2.new(0.66, -16, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = subCol, Text = subTxt, TextTruncate = Enum.TextTruncate.AtEnd, Parent = row })
-		local fwd = F.predictForward(a.id)
-		local sigTxt = fwd == "NAIK" and "NAIK" or (fwd == "DROP" and "DROP" or "HOLD")
-		New("TextLabel", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(56, 20), BackgroundColor3 = fwd == "NAIK" and T.Green or (fwd == "DROP" and T.Red or T.Amber), BackgroundTransparency = 0.15, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = ("%s %d%%"):format(sigTxt, info and info.confidence or 50), Parent = row }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
-		row.MouseButton1Click:Connect(function() ST.selectedAsset = a.id; F.refreshAllUI(false) end)
+		UI.assetRowPool = {}
+		UI.assetRowOrderSig = orderSig
+		if #list == 0 then
+			local emptyTxt = ST.activeFilter == "Punyaku"
+				and (acc == nil and ("Menyinkronkan akun FLOP... " .. (ST.lastSyncErr or "(klik REFRESH)")) or "Belum ada aset yang dibeli di akun FLOP.")
+				or "Menunggu data harga pasar..."
+			New("TextLabel", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextColor3 = T.Muted, Text = emptyTxt, Parent = UI.assetScroll })
+			UI.assetScroll.CanvasSize = UDim2.fromOffset(0, 40)
+		else
+			for idx, a in ipairs(list) do
+				local stroke = New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.82 })
+				local row = New("TextButton", {
+					LayoutOrder = idx, Size = UDim2.new(1, 0, 0, 38),
+					BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.45, BorderSizePixel = 0, Text = "", ZIndex = 3, Parent = UI.assetScroll,
+				}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), stroke })
+				New("Frame", { Position = UDim2.fromOffset(6, 14), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = ASSET_COLORS[a.id] or T.Lime, BorderSizePixel = 0, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+				local titleLbl = New("TextLabel", { Position = UDim2.fromOffset(20, 3), Size = UDim2.new(0.64, -16, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = a.id, TextTruncate = Enum.TextTruncate.AtEnd, Parent = row })
+				local subLbl   = New("TextLabel", { Position = UDim2.fromOffset(20, 20), Size = UDim2.new(0.66, -16, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "-", TextTruncate = Enum.TextTruncate.AtEnd, Parent = row })
+				local sigLbl   = New("TextLabel", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(56, 20), BackgroundColor3 = T.Amber, BackgroundTransparency = 0.15, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = "HOLD", Parent = row }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+				local aid = a.id
+				bindClick(row, function() ST.selectedAsset = aid; F.refreshAllUI(false) end)
+				UI.assetRowPool[aid] = { row = row, stroke = stroke, titleLbl = titleLbl, subLbl = subLbl, sigLbl = sigLbl }
+			end
+			UI.assetScroll.CanvasSize = UDim2.fromOffset(0, #list * 43 + 8)
+		end
+	end
+
+	-- Update isi setiap baris in-place (0 Destroy -> klik mobile 100% tembus & super ringan!)
+	for idx, a in ipairs(list) do
+		local p = UI.assetRowPool[a.id]
+		if p and p.row and p.row.Parent then
+			local info = ST.analysisById[a.id]
+			local isSel = (a.id == ST.selectedAsset)
+			local owned = (acc and acc.aset and tonumber(acc.aset[a.id])) or 0
+			p.row.LayoutOrder = idx
+			p.row.BackgroundColor3 = isSel and Color3.fromRGB(40, 56, 98) or T.CardSoft
+			p.row.BackgroundTransparency = isSel and 0.12 or 0.45
+			p.stroke.Color = isSel and T.Lime or (owned > 0 and T.Cyan or T.Stroke)
+			p.stroke.Transparency = isSel and 0.2 or (owned > 0 and 0.55 or 0.82)
+
+			local showPrice = (info and info.price) or F.getAssetPrice(a.id) or a.dasar or 0
+			p.titleLbl.Text = owned > 0 and (a.id .. " [MILIKMU]  " .. F.formatRp(showPrice)) or (a.id .. "  " .. F.formatRp(showPrice))
+			p.titleLbl.TextColor3 = owned > 0 and T.Lime or T.Text
+
+			if owned > 0 then
+				local _, sp = F.getBuySellPrice(a.id)
+				local val = owned * (sp or showPrice)
+				local modal = (acc and acc.modal and tonumber(acc.modal[a.id])) or val
+				local pnl = val - modal
+				p.subLbl.Text = ("Nilai %s (%s%s)"):format(F.maskOr(F.formatRp(val)), pnl >= 0 and "+" or "", F.maskOr(F.formatRp(pnl)))
+				p.subLbl.TextColor3 = pnl >= 0 and T.Green or T.Red
+			else
+				local c12 = info and info.chg12h or 0
+				local disk = info and info.diskonPct or 0
+				p.subLbl.Text = ("12J: %+.1f%% • %s"):format(c12, disk >= 1 and ("Diskon " .. string.format("%.0f%%", disk)) or (F.isBreakoutValid(info) and "Breakout!" or "Normal"))
+				p.subLbl.TextColor3 = c12 >= 0 and T.Green or T.Red
+			end
+			local fwd = F.predictForward(a.id)
+			local sigTxt = fwd == "NAIK" and "NAIK" or (fwd == "DROP" and "DROP" or "HOLD")
+			p.sigLbl.BackgroundColor3 = fwd == "NAIK" and T.Green or (fwd == "DROP" and T.Red or T.Amber)
+			p.sigLbl.Text = ("%s %d%%"):format(sigTxt, info and info.confidence or 50)
+		end
 	end
 	F.refreshDetail()
 	ST.dirtyTabs.market = false
@@ -3677,7 +3808,7 @@ function F.refreshAllUI(forceAll)
 		UI.kpiPnl12Sub.TextColor3 = UI.kpiPnl12Val.TextColor3
 	else
 		UI.kpiTotalVal.Text = "Sync..."
-		UI.kpiTotalSub.Text = "Menyinkronkan akun FLOP..."
+		UI.kpiTotalSub.Text = ST.lastSyncErr and ("Err: " .. tostring(ST.lastSyncErr):sub(1, 28)) or "Menyinkronkan akun FLOP..."
 		UI.kpiTunaiVal.Text = "Sync..."
 		UI.kpiAsetVal.Text  = "Sync..."
 		UI.kpiAsetSub.Text  = "Klik REFRESH jika lama"
@@ -3772,7 +3903,7 @@ function F.cleanup()
 end
 
 function F.bindActions()
-	UI.btnRunNow.MouseButton1Click:Connect(function()
+	bindClick(UI.btnRunNow, function()
 		task.spawn(function()
 			F.pushLog("Scan manual dijalankan sekarang...")
 			F.runAutoTrade(true)
@@ -3780,7 +3911,7 @@ function F.bindActions()
 			F.notify("Smart Auto-Trade", "Scan & eksekusi selesai! Cek catatan bot.", 3)
 		end)
 	end)
-	UI.btnAskOne.MouseButton1Click:Connect(function()
+	bindClick(UI.btnAskOne, function()
 		task.spawn(function()
 			local v = F.fetchAiSync(ST.selectedAsset)
 			if v then
@@ -3788,12 +3919,12 @@ function F.bindActions()
 			end
 		end)
 	end)
-	UI.btnShareDiscord.MouseButton1Click:Connect(function()
+	bindClick(UI.btnShareDiscord, function()
 		task.spawn(function()
 			local sig, err = F.buildSignalPackage(ST.selectedAsset)
 			if not sig then F.notify("Sinyal Discord", tostring(err), 3); return end
 			local col = sig.act == "BUY" and 3066993 or (sig.act == "SELL" and 15158332 or 16766720)
-			local ok, msg = F.sendDiscord(("SINYAL FLOP v5.3 — %s (%s)"):format(sig.id, sig.riskLbl), ("**%s** (%d%%) • Kualitas: **%s** • Rezim: **%s**\nSumber: %s\n%s"):format(sig.act == "BUY" and "BELI / NAIK" or (sig.act == "SELL" and "JUAL / DROP" or "TAHAN"), sig.conf, sig.qual or "-", sig.regime or "-", sig.srcTag, sig.why), col, {
+			local ok, msg = F.sendDiscord(("SINYAL FLOP v5.5 — %s (%s)"):format(sig.id, sig.riskLbl), ("**%s** (%d%%) • Kualitas: **%s** • Rezim: **%s**\nSumber: %s\n%s"):format(sig.act == "BUY" and "BELI / NAIK" or (sig.act == "SELL" and "JUAL / DROP" or "TAHAN"), sig.conf, sig.qual or "-", sig.regime or "-", sig.srcTag, sig.why), col, {
 				{ name = "Harga Sekarang", value = F.formatRp(sig.curP), inline = true },
 				{ name = "Prediksi 60d (Prob " .. tostring(sig.prob or 50) .. "%)", value = ("%s -> **%s** (%+.1f%%)\nKoridor: %s - %s"):format(sig.d60, F.formatRp(sig.p60), sig.pct60, F.formatRp(sig.rLo or sig.p60), F.formatRp(sig.rHi or sig.p60)), inline = true },
 				{ name = "Akurasi 60d", value = sig.hrStr, inline = true },
@@ -3805,14 +3936,14 @@ function F.bindActions()
 			F.notify("Sinyal Discord", ok and ("Sinyal " .. sig.id .. " terkirim ke Discord!") or ("Gagal: " .. tostring(msg)), 4)
 		end)
 	end)
-	UI.btnCopySignal.MouseButton1Click:Connect(function()
+	bindClick(UI.btnCopySignal, function()
 		local sig, err = F.buildSignalPackage(ST.selectedAsset)
 		if not sig then F.notify("Copy Sinyal", tostring(err), 3); return end
 		local ok, cErr = F.copyToClipboard(sig.clipText)
 		F.pushLog("Copy sinyal " .. sig.id .. (ok and " -> siap Paste ke teman!" or (" gagal: " .. tostring(cErr))))
 		F.notify("Copy Sinyal " .. sig.id, ok and "Tersalin! Tinggal Paste ke teman (WA/Discord)." or tostring(cErr), 4)
 	end)
-	UI.btnScanTop3.MouseButton1Click:Connect(function()
+	bindClick(UI.btnScanTop3, function()
 		if ST.aiBusy then F.notify("AI 9Router", "Sedang menganalisa..."); return end
 		task.spawn(function()
 			local cands = {}
@@ -3828,7 +3959,7 @@ function F.bindActions()
 			F.notify("AI 9Router", "Analisa 3 aset terbaik selesai!", 4)
 		end)
 	end)
-	UI.btnExecOrder.MouseButton1Click:Connect(function()
+	bindClick(UI.btnExecOrder, function()
 		task.spawn(function()
 			local ok, msg
 			if ST.orderMode == "beli" then
@@ -3841,7 +3972,7 @@ function F.bindActions()
 			if ST.alive then F.refreshAllUI() end
 		end)
 	end)
-	UI.btnPanicSell.MouseButton1Click:Connect(function()
+	bindClick(UI.btnPanicSell, function()
 		task.spawn(function()
 			F.refreshAkun()
 			local acc = F.getActiveAccount()
@@ -3856,7 +3987,7 @@ function F.bindActions()
 			if ST.alive then F.refreshAllUI() end
 		end)
 	end)
-	UI.btnTopUp.MouseButton1Click:Connect(function()
+	bindClick(UI.btnTopUp, function()
 		task.spawn(function()
 			local rp = F.parseRpInput(UI.walletBox.Text) or 0
 			local ok, msg = F.executeWallet("isi", rp)
@@ -3864,7 +3995,7 @@ function F.bindActions()
 			if ST.alive then F.refreshAllUI() end
 		end)
 	end)
-	UI.btnWithdraw.MouseButton1Click:Connect(function()
+	bindClick(UI.btnWithdraw, function()
 		task.spawn(function()
 			local rp = F.parseRpInput(UI.walletBox.Text) or 0
 			local ok, msg = F.executeWallet("tarik", rp)
@@ -3872,14 +4003,14 @@ function F.bindActions()
 			if ST.alive then F.refreshAllUI() end
 		end)
 	end)
-	UI.btnResetPaper.MouseButton1Click:Connect(function()
+	bindClick(UI.btnResetPaper, function()
 		ST.paperAkun = F.makeFreshPaper(); F.savePaper()
 		ST.sessionStartNet = nil; ST.sessionWins = 0; ST.sessionLosses = 0; ST.smartStatusById = {}
 		F.pushLog("Uang latihan di-reset jadi " .. F.formatRp(C.paperStartRp))
 		F.notify("Mode Latihan", "Uang latihan di-reset ke " .. F.formatRp(C.paperStartRp), 3)
 		F.refreshAllUI()
 	end)
-	UI.btnSendReport.MouseButton1Click:Connect(function()
+	bindClick(UI.btnSendReport, function()
 		task.spawn(function()
 			local kpi = F.computeKPIs()
 			local ri = F.computeRankInfo(kpi)
@@ -3892,16 +4023,16 @@ function F.bindActions()
 		end)
 	end)
 
-	UI.btnSaveCfg.MouseButton1Click:Connect(F.applyConfig)
-	UI.btnArmReconnect.MouseButton1Click:Connect(function() F.applyConfig(); F.armAutoReconnect(true) end)
-	UI.btnTest9R.MouseButton1Click:Connect(function()
+	bindClick(UI.btnSaveCfg, F.applyConfig)
+	bindClick(UI.btnArmReconnect, function() F.applyConfig(); F.armAutoReconnect(true) end)
+	bindClick(UI.btnTest9R, function()
 		F.applyConfig()
 		task.spawn(function()
 			local v = F.fetchAiSync(ST.selectedAsset)
 			if v then F.notify("AI 9Router OK", ST.selectedAsset .. " -> " .. v.action .. " (" .. v.confidence .. "%)", 4) end
 		end)
 	end)
-	UI.btnTestHook.MouseButton1Click:Connect(function()
+	bindClick(UI.btnTestHook, function()
 		F.applyConfig()
 		task.spawn(function()
 			local kpi = F.computeKPIs()
@@ -3912,19 +4043,23 @@ function F.bindActions()
 			F.notify("Discord", ok and "Test webhook terkirim!" or ("Gagal: " .. tostring(msg)), 4)
 		end)
 	end)
-	UI.btnRefresh.MouseButton1Click:Connect(function()
+	bindClick(UI.btnRefresh, function()
 		task.spawn(function()
 			ST.rawHargaCache = nil
+			ST.lastSyncErr = nil
+			ST.lastHpPulseTs = 0
+			UI.assetRowOrderSig = ""
 			F.initGameRefs()
-			local ok = F.refreshAkun(false)
 			F.readMarketSnapshot()
 			F.evaluateAll(false)
+			if ST.alive then F.refreshAllUI(true) end
+			local ok = F.refreshAkun(false)
 			local kpi = F.computeKPIs()
-			F.pushLog("Refresh manual: " .. (ok and ("Akun OK (Total " .. F.formatRp(kpi.totalVal) .. ", " .. kpi.posCount .. " aset)") or "Harga diperbarui (sync akun gagal)"))
+			F.pushLog("Refresh manual: " .. (ok and ("Akun OK (Total " .. F.formatRp(kpi.totalVal) .. ", " .. kpi.posCount .. " aset)") or ("Sync gagal: " .. tostring(ST.lastSyncErr or "server"))))
 			if ST.alive then F.refreshAllUI(true) end
 		end)
 	end)
-	UI.btnMask.MouseButton1Click:Connect(function()
+	bindClick(UI.btnMask, function()
 		ST.hideBalance = not ST.hideBalance
 		UI.btnMask.Text = ST.hideBalance and "BUKA Rp" or "TUTUP Rp"
 		F.refreshAllUI()
@@ -3937,9 +4072,9 @@ function F.bindActions()
 			F.scheduleAkunSync(true)
 		end
 	end
-	UI.btnHide.MouseButton1Click:Connect(function() setVis(false) end)
-	UI.dockBtn.MouseButton1Click:Connect(function() setVis(not ST.panelVisible) end)
-	UI.btnClose.MouseButton1Click:Connect(F.cleanup)
+	bindClick(UI.btnHide, function() setVis(false) end)
+	bindClick(UI.dockBtn, function() setVis(not ST.panelVisible) end)
+	bindClick(UI.btnClose, F.cleanup)
 end
 
 -- Sinkron akun realtime ringan (debounced, agar 100% klop dengan HP > FLOP tanpa spam remote)
@@ -4014,9 +4149,9 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] Smart Portfolio Allocator + Anti-Rp0 Sync v5.4 (Slot-Aware Multi-Buy + ChartLow12J + Quant Telemetry + Hermes Learner) loaded!")
-F.pushLog("Terminal v5.4 aktif — Smart Portfolio Allocator + Anti-Rp0 Sync siap...")
-F.notify("FLOP Smart Allocator v5.4", "Aktif! Bagi modal pintar lintas saham/kripto + Anti-Rp0 Sync siap.", 4)
+print("[FlopAI] Mobile Touch + Zero-Blank Sync v5.5 (.Activated + Row Pool + Timeout 5d + Tier HIGH>MED>LOW + Hermes) loaded!")
+F.pushLog("Terminal v5.5 aktif — Mobile Touch + Zero-Blank Sync + Tier Allocator siap...")
+F.notify("FLOP Smart AI v5.5", "Aktif! Mobile Touch + Zero-Blank Dompet + Tier HIGH>MED>LOW siap.", 4)
 
 -- Timer 60d berbasis RunService.Heartbeat (anti-beku, 0 Tween, 0.5d throttle, otomatis putus saat close)
 do
@@ -4155,31 +4290,30 @@ task.spawn(function()
 		end)
 	end)
 
-	-- Tunggu DataSiap maksimal 2.5 detik (sesuai HpClient) agar data akun server siap ditarik seketika saat Execute!
-	if not S.LocalPlayer:GetAttribute("DataSiap") then
-		local t0 = os.clock()
-		while ST.alive and not S.LocalPlayer:GetAttribute("DataSiap") and (os.clock() - t0) < 2.5 do
-			task.wait(0.15)
-		end
-	end
-
-	-- 1. Tarik data akun asli DULU (sama seperti v4 yang works + fallback Hp:FireServer bila perlu)
-	local okA, errA = pcall(F.refreshAkun, false)
-	if not okA then warn("[FlopAI] refreshAkun err:", errA); F.pushLog("Akun err: " .. tostring(errA)) end
-
-	-- 2. Baca snapshot pasar & isi SEMUA tab (KPI + Pasar & Analisa + Punyaku + Dompet & Riwayat) seketika!
+	-- 1. ISI SEMUA TAB DULUAN SECARA INSTAN (0ms, NON-BLOCKING: Pasar, Auto-Trade, Dompet, Berita, Papan Sultan!)
 	local okM, errM = pcall(F.onMarketTick, false)
 	if not okM then warn("[FlopAI] onMarketTick err:", errM); F.pushLog("Tick err: " .. tostring(errM)) end
 
 	local okU, errU = pcall(F.refreshAllUI, true)
 	if not okU then warn("[FlopAI] refreshAllUI err:", errU); F.pushLog("UI err: " .. tostring(errU)) end
 
-	-- 3. Jika Auto-Trade sudah AKTIF dari config tersimpan, jalankan 1x setelah akun & pasar siap
-	if C.autoTrade and ST.alive then
-		task.spawn(function()
+	-- 2. Tarik akun FLOP di thread terpisah ber-timeout 5d agar TIDAK PERNAH membekukan boot / Dompet & Riwayat!
+	task.spawn(function()
+		if not S.LocalPlayer:GetAttribute("DataSiap") then
+			local t0 = os.clock()
+			while ST.alive and not S.LocalPlayer:GetAttribute("DataSiap") and (os.clock() - t0) < 2.5 do
+				task.wait(0.15)
+			end
+		end
+		local okA, errA = pcall(F.refreshAkun, false)
+		if not okA then warn("[FlopAI] refreshAkun err:", errA); F.pushLog("Akun err: " .. tostring(errA)) end
+		if ST.alive then pcall(F.refreshAllUI, true) end
+
+		-- 3. Jika Auto-Trade sudah AKTIF dari config tersimpan, jalankan 1x setelah akun & pasar siap
+		if C.autoTrade and ST.alive then
 			local okR, errR = pcall(F.runAutoTrade, false)
 			if not okR then warn("[FlopAI] AutoTrade err:", errR); F.pushLog("AutoTrade err: " .. tostring(errR)) end
 			if ST.alive then pcall(F.refreshAllUI, false) end
-		end)
-	end
+		end
+	end)
 end)
