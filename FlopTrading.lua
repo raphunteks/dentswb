@@ -73,7 +73,8 @@ local C = {
 	maxProfitRp       = 1000000000000, -- 1 Triliun (1T)    -> target panen penuh
 	orderPct          = 50,            -- Modal manual (% saldo, bisa sampai 100% ALL-IN)
 	takeProfitPct     = 12,            -- Dipakai jika Min Untung Rp = 0
-	stopLossPct       = 7,             -- Batas rugi keras (%)
+	stopLossPct       = 7,             -- Batas rugi (hanya aktif jika Anti-Jual Minus dimatikan)
+	noSellAtLoss      = true,          -- PRINSIP WAJIB: Dilarang auto-jual jika masih minus/rugi!
 	maxPositions      = 4,             -- Maksimal aset dipegang bersamaan
 	autoRotateStale   = true,          -- Jual otomatis aset macet > 15 menit & pindah ke diskon
 	autoTopUp         = false,         -- Auto-TopUp dari dompet (ON/OFF)
@@ -423,7 +424,7 @@ function F.loadConfig()
 	if C.assetGroup ~= "semua" and C.assetGroup ~= "kripto" and C.assetGroup ~= "saham" and C.assetGroup ~= "cepat" then C.assetGroup = "cepat" end
 	if type(sv.models) == "table" and #sv.models > 0 then C.models = sv.models end
 
-	for _, k in ipairs({ "webhookEnabled", "webhookOnTrade", "webhookOnRank", "autoRunReconnect", "autoRejoinOnError", "autoTrade", "paperTrade", "autoTopUp", "autoRotateStale" }) do
+	for _, k in ipairs({ "webhookEnabled", "webhookOnTrade", "webhookOnRank", "autoRunReconnect", "autoRejoinOnError", "autoTrade", "paperTrade", "autoTopUp", "autoRotateStale", "noSellAtLoss" }) do
 		if type(sv[k]) == "boolean" then C[k] = sv[k] end
 	end
 	local bounds = {
@@ -1057,7 +1058,15 @@ end
 
 ------------------- EKSEKUSI BELI / JUAL / DOMPET (+ MODE LATIHAN) -------------------
 function F.invokeFlop(action, ...)
-	if not ST.FlopRemote then F.initGameRefs() end
+	if not ST.FlopRemote then
+		F.initGameRefs()
+		if not ST.FlopRemote then
+			pcall(function()
+				local rem = S.ReplicatedStorage:WaitForChild("Remotes", 5)
+				if rem then ST.FlopRemote = rem:WaitForChild("Flop", 5) end
+			end)
+		end
+	end
 	if not ST.FlopRemote then return nil, "Remote Flop belum siap" end
 	if ST.remoteBusy then return nil, "Sedang memproses order lain" end
 	ST.remoteBusy = true
@@ -1121,7 +1130,7 @@ function F.executeBuy(id, nominalRp, reasonText, isDca)
 	return true, "OK"
 end
 
-function F.executeSellUnit(id, qtySell, isAll, reasonText)
+function F.executeSellUnit(id, qtySell, isAll, reasonText, isAuto)
 	local acc = F.getActiveAccount()
 	if not acc then F.refreshAkun(); acc = F.getActiveAccount() end
 	local owned = (acc and acc.aset and acc.aset[id]) or 0
@@ -1137,6 +1146,12 @@ function F.executeSellUnit(id, qtySell, isAll, reasonText)
 	local propModal = owned > 0 and (modalBefore * (qty / owned)) or 0
 	local netTerima = grossRp * (1 - F.getFeeRate())
 	local untungRp  = netTerima - propModal
+
+	-- PRINSIP KERAS ANTI-JUAL MINUS: Auto-Trade DILARANG menjual jika masih minus/rugi (termasuk setelah biaya 0.3%)
+	if isAuto and C.noSellAtLoss and untungRp <= 0 then
+		F.pushLog(("BLOKIR JUAL MINUS %s (%s) — Anti-Rugi aktif, tahan sampai untung!"):format(id, F.formatRp(untungRp)))
+		return false, "Diblokir Anti-Jual Minus (masih rugi)"
+	end
 
 	if C.paperTrade then
 		acc.saldo += netTerima
@@ -1350,7 +1365,7 @@ function F.runAutoTrade(isManualTrigger)
 
 					local shouldSell, sellWhy = false, ""
 
-					if hitMaxRp then
+					if hitMaxRp and pnlRp > 0 then
 						-- Sudah tembus target MAX (misal >= 1T): panen langsung kecuali masih terbang kencang!
 						if fwd == "NAIK" and qI and qI.chg1t > 1.2 then
 							ST.smartStatusById[id] = ("Untung +%s (>= Max) • Masih NAIK -> TAHAN puncak!"):format(F.formatRp(pnlRp))
@@ -1358,12 +1373,12 @@ function F.runAutoTrade(isManualTrigger)
 							shouldSell = true
 							sellWhy = ("Target Max Tercapai (+%s) — %s"):format(F.formatRp(pnlRp), fwd)
 						end
-					elseif inProfitZone then
+					elseif inProfitZone and pnlRp > 0 then
 						-- Masuk zona untung (misal 500M - 1T, atau >= Target %): SMART DECISION!
 						if fwd == "DROP" then
 							shouldSell = true
 							sellWhy = ("Smart Lock +%s (Prediksi akan DROP %d%%)"):format(F.formatRp(pnlRp), fwdConf)
-						elseif peakPct >= (pnlPct + jarakTurun) and pnlRp > 0 then
+						elseif peakPct >= (pnlPct + jarakTurun) then
 							shouldSell = true
 							sellWhy = ("Amankan Puncak +%s (turun -%.1f%% dari peak)"):format(F.formatRp(pnlRp), peakPct - pnlPct)
 						elseif fwd == "HOLD" and useRpMode and pnlRp >= (C.minProfitRp + (math.max(0, C.maxProfitRp - C.minProfitRp) * 0.5)) then
@@ -1372,28 +1387,28 @@ function F.runAutoTrade(isManualTrigger)
 						else
 							ST.smartStatusById[id] = ("Untung +%s • Prediksi %s -> TAHAN kejar %s"):format(F.formatRp(pnlRp), fwd, useRpMode and F.formatRp(C.maxProfitRp) or ("+" .. C.takeProfitPct .. "%"))
 						end
-					elseif pnlPct <= -C.stopLossPct then
-						-- Batas rugi keras wajib jaga modal
+					elseif (not C.noSellAtLoss) and pnlPct <= -C.stopLossPct then
+						-- Batas rugi (hanya jalan jika Anti-Jual Minus dimatikan)
 						shouldSell = true
 						sellWhy = ("Batas Rugi (%.1f%% / %s)"):format(pnlPct, F.formatRp(pnlRp))
-					elseif pnlPct <= -(C.stopLossPct * 0.65) and fwd == "DROP" and fwdConf >= 65 then
-						-- Smart Cut-Loss lebih awal jika prediksi kuat akan terus DROP
+					elseif (not C.noSellAtLoss) and pnlPct <= -(C.stopLossPct * 0.65) and fwd == "DROP" and fwdConf >= 65 then
+						-- Smart Cut-Loss (hanya jalan jika Anti-Jual Minus dimatikan)
 						shouldSell = true
 						sellWhy = ("Smart Cut-Loss %.1f%% (Prediksi terus DROP)"):format(pnlPct)
-					elseif C.autoRotateStale and heldTicks >= 15 and pnlPct >= -1.0 and pnlPct <= 1.5 and adaPeluangBagus and fwd ~= "NAIK" then
-						-- Auto-Rotasi jika aset macet > 15 menit & ada aset lain diskon besar
+					elseif C.autoRotateStale and heldTicks >= 15 and pnlPct <= 1.5 and adaPeluangBagus and fwd ~= "NAIK" and (pnlRp > 0 or (not C.noSellAtLoss and pnlPct >= -1.0)) then
+						-- Auto-Rotasi: jika Anti-Jual Minus aktif, wajib sudah untung bersih > Rp0!
 						shouldSell = true
-						sellWhy = ("Rotasi Aset Macet (%d mnt) -> pindah ke diskon"):format(heldTicks)
+						sellWhy = ("Rotasi Aset Macet (%d mnt, +%s) -> pindah ke diskon"):format(heldTicks, F.formatRp(pnlRp))
 					else
-						if pnlRp >= 0 then
+						if pnlRp > 0 then
 							ST.smartStatusById[id] = ("+%s (%+.1f%%) • Prediksi %s -> TAHAN"):format(F.formatRp(pnlRp), pnlPct, fwd)
 						else
-							ST.smartStatusById[id] = ("%s (%+.1f%%) • Prediksi %s -> %s"):format(F.formatRp(pnlRp), pnlPct, fwd, fwd == "NAIK" and "Tunggu mantul" or "Pantau ketat")
+							ST.smartStatusById[id] = ("%s (%+.1f%%) • %s"):format(F.formatRp(pnlRp), pnlPct, C.noSellAtLoss and "ANTI-MINUS: HOLD tunggu untung!" or ("Prediksi " .. fwd .. " -> Pantau"))
 						end
 					end
 
 					if shouldSell then
-						F.executeSellUnit(id, qty, true, sellWhy)
+						F.executeSellUnit(id, qty, true, sellWhy, true)
 						task.wait(0.35)
 					elseif st.useDca and not ST.dcaDoneById[id] and pnlPct <= -4.5 and fwd == "NAIK" and qI and qI.zScore <= -1.1 then
 						local kpiNow = F.computeKPIs()
@@ -1432,7 +1447,7 @@ function F.runAutoTrade(isManualTrigger)
 			end
 		end
 
-		-- Agentic Rebalance: jika ada Jackpot 5/5 tapi slot penuh atau kas tipis, lepas 1 posisi lemah/datar
+		-- Agentic Rebalance: jika ada Jackpot 5/5 tapi slot penuh atau kas tipis, lepas 1 posisi datar (WAJIB > Rp0 jika Anti-Minus ON!)
 		if C.sizingMode == "agentic" and #kandidat > 0 then
 			local topPct, topScore = F.decideAgenticBuy(kandidat[1], ST.aiVerdictById[kandidat[1].id])
 			if topScore >= 5 and topPct >= 75 and (kpi.posCount >= C.maxPositions or kpi.saldo < kpi.totalVal * 0.2) then
@@ -1440,11 +1455,14 @@ function F.runAutoTrade(isManualTrigger)
 					if type(oqty) == "number" and oqty > 0 then
 						local _, osp = F.getBuySellPrice(oid)
 						local omod = (acc.modal and acc.modal[oid]) or 0
-						local opnl = omod > 0 and (((oqty * (osp or 0) * (1 - fee)) / omod - 1) * 100) or 0
+						local onet = oqty * (osp or 0) * (1 - fee)
+						local opnlRp = onet - omod
+						local opnl = omod > 0 and ((onet / omod - 1) * 100) or 0
 						local ofwd = F.predictForward(oid)
-						if opnl >= -1.5 and opnl <= 2.0 and ofwd ~= "NAIK" then
-							ST.agentThought = ("Rebalance: lepas %s (datar) demi Jackpot %s 5/5!"):format(oid, kandidat[1].id)
-							F.executeSellUnit(oid, oqty, true, "Agentic Rebalance -> Jackpot " .. kandidat[1].id)
+						local okNoLoss = (not C.noSellAtLoss) or (opnlRp > 0)
+						if okNoLoss and opnl >= -1.5 and opnl <= 2.0 and ofwd ~= "NAIK" then
+							ST.agentThought = ("Rebalance: lepas %s (+%s) demi Jackpot %s 5/5!"):format(oid, F.formatRp(opnlRp), kandidat[1].id)
+							F.executeSellUnit(oid, oqty, true, "Agentic Rebalance -> Jackpot " .. kandidat[1].id, true)
 							task.wait(0.35)
 							kpi = F.computeKPIs()
 							break
@@ -1765,6 +1783,7 @@ function F.buildAutoPage(pAuto)
 			task.spawn(function() F.runAutoTrade(true); if ST.alive then F.refreshAllUI() end end)
 		end
 	end)
+	addSwitch("ANTI-JUAL MINUS (WAJIB UNTUNG)", "Dilarang auto-jual saat rugi/mines — tahan sampai hijau!", "noSellAtLoss", T.Green)
 	addSwitch("MODE LATIHAN (SIMULASI 5T)", "Coba strategi 500M-1T pakai uang simulasi", "paperTrade", T.Amber, function(on)
 		ST.sessionStartNet = nil
 		if on then F.loadPaper() else task.spawn(F.refreshAkun) end
