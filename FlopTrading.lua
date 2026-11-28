@@ -1,13 +1,14 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v4.8 — SMART SULTAN FIXED)
+--  FlopTradingAI_Standalone.lua (v5.1 — BOTTOM SNIPER AGENTIC)
 --  Glassmorphism FLOP Trading Terminal (4 Tab Sederhana)
---  + Smart Target Untung Rupiah (default 500M - 1T, bisa diubah)
---  + Agentic Auto-Buy (otomatis 25/50/75/100% atau manual %)
---  + Prinsip Keras Anti-Jual Minus (dilarang auto-jual saat rugi)
---  + Sinkron Realtime HP > FLOP + Heartbeat Timer 60d Anti-Beku
---  + Pasar & Analisa (19 Aset + Grafik + Prediksi + 9Router AI)
---  + Mode Latihan (Simulasi) + Auto-TopUp (ON/OFF)
---  + Auto-Run saat Reconnect (queue_on_teleport, tanpa Anti-AFK)
+--  + Smart Unlimited Profit (Min 500M, Max 0 = Unlimited Ride!
+--    Kunci untung seketika sebelum DROP jauh + Anti-Jual Minus)
+--  + Prediksi Grafik +5m & +10m + Deteksi Titik Terendah (Pivot)
+--  + Prioritas HIGH -> MEDIUM -> LOW Risk + Porsi Bebas s/d 100%
+--  + Smart Average-Down Modal Rata-Rata (cth 340 -> 150 serok %)
+--  + Hybrid AI 9Router Background Validator (0 Lag, 3-Combo)
+--  + Sinkron Instan (DataSiap + Hp/Flop) + Punyaku + Live Berita
+--  + Heartbeat Timer 60d + Mode Latihan + Auto-TopUp + Reconnect
 --  + Discord Webhook Reporter ("Trading Notifier")
 --
 --  CATATAN KEAMANAN: Jangan upload file berisi Webhook URL / API Key
@@ -60,16 +61,17 @@ local C = {
 	paperStartRp      = 5000000000000, -- 5T untuk latihan skala Sultan (bisa diubah)
 	brainMode         = "fast",        -- "fast" (Otomatis Cepat) | "ai" (Pakai AI 9Router)
 	stylePreset       = "sultan",      -- "aman" | "seimbang" | "sultan"
-	assetGroup        = "cepat",       -- "semua" | "kripto" | "saham" | "cepat"
+	assetGroup        = "semua",       -- "semua" (18 aset) | "kripto" | "saham" | "cepat"
 	sizingMode        = "agentic",     -- "agentic" (otomatis 25/50/75/100%) | "manual"
 
-	-- Target Untung & Modal (Mendukung shorthand: 500JT, 500M, 1T, atau 0 = pakai %)
+	-- Target Untung & Modal (Mendukung shorthand: 500JT, 500M, 1T, atau 0 = Unlimited/pakai %)
 	minProfitRp       = 500000000000,  -- 500 Miliar (500M) -> mulai cek Smart Hold/Drop
-	maxProfitRp       = 1000000000000, -- 1 Triliun (1T)    -> target panen penuh
+	maxProfitRp       = 0,             -- 0 = TANPA BATAS (Unlimited Ride! Jual hanya saat prediksi DROP)
 	orderPct          = 50,            -- Modal manual (% saldo, bisa sampai 100% ALL-IN)
 	takeProfitPct     = 12,            -- Dipakai jika Min Untung Rp = 0
 	stopLossPct       = 7,             -- Batas rugi (hanya aktif jika Anti-Jual Minus dimatikan)
 	noSellAtLoss      = true,          -- PRINSIP WAJIB: Dilarang auto-jual jika masih minus/rugi!
+	allowDca          = true,          -- Smart Average-Down saat anjlok dalam dari modal rata-rata (cth 340->150)
 	maxPositions      = 4,             -- Maksimal aset dipegang bersamaan
 	autoRotateStale   = true,          -- Jual otomatis aset macet > 15 menit & pindah ke diskon
 	autoTopUp         = false,         -- Auto-TopUp dari dompet (ON/OFF)
@@ -153,7 +155,31 @@ local ST = {
 	PasarData        = nil,
 	BeritaData       = nil,
 	FlopRemote       = nil,
+	HpRemote         = nil,
+	FlopBeritaRemote = nil,
 	PeringkatTrader  = nil,
+	hpPulseDone      = false,
+	FALLBACK_BERITA  = {
+		GRNG = { naik = { "Minyak goreng turun, tukang gorengan borong.", "Influencer bilang to the moon." }, turun = { "Isu gorengan bikin batuk viral.", "Paus misterius jual semua." } },
+		KRDS = { naik = { "Musim pindahan, kardus laris.", "Pabrik kardus kehabisan stok." }, turun = { "Hujan semalaman, kardus basah.", "Pengepul banting harga." } },
+		RCH  = { naik = { "Warga balik bayar parkir pakai koin.", "Laundry koin rame, cari Receh." }, turun = { "Semua bayar pakai HP.", "Celengan se-kota dipecahin bareng." } },
+		SNDL = { naik = { "Artis pakai sandal jepit di TV.", "Musim banjir, sandal wajib." }, turun = { "Sandal ketuker massal di kondangan.", "Pabrik banjirin stok murah." } },
+		ANGK = { naik = { "Tarif angkot naik seribu.", "Jalanan macet, warga naik angkot." }, turun = { "Ojek online promo gede-gedean.", "Angkot ngetem kelamaan." } },
+		IJAH = { naik = { "Menu nasi telor Bu Ijah laris.", "Bu Ijah buka cabang kedua." }, turun = { "Bu Ijah tutup seminggu.", "Gas elpiji langka." } },
+		JALI = { naik = { "Jalan rusak, bengkel kebanjiran order.", "Kontrak servis armada angkot." }, turun = { "Bang Jali ketahuan tidur kerja.", "Bengkel sebelah diskon 50%." } },
+		LELE = { naik = { "Pecel lele tren, pesanan melonjak.", "Panen raya, kolam penuh." }, turun = { "Kolam kebanjiran, lele kabur.", "Harga pakan naik 2x lipat." } },
+		MCKU = { naik = { "Air PAM mati, antrean MCK mengular.", "MCK habis direnovasi bersih." }, turun = { "Keran MCK bocor, tutup sementara.", "Warga bikin WC sendiri." } },
+		TRMN = { naik = { "Musim mudik, Terminal Jaya penuh.", "Izin trayek bus malam baru." }, turun = { "Calo tiket bikin ricuh.", "Jalan ke terminal ditutup." } },
+		HTDG = { naik = { "Festival kuliner Liberty Bay rame.", "Turis kapal pesiar borong hotdog." }, turun = { "Badai seminggu di Liberty Bay.", "Saingan baru jual setengah harga." } },
+		YCHT = { naik = { "Musim panas, orang kaya sewa yacht.", "Juragan sewa semua yacht." }, turun = { "Badai datang, yacht dilarang berlayar.", "Satu yacht kandas di karang." } },
+		RAMN = { naik = { "Ramen pedas level 10 viral.", "Sakura Ramen buka cabang baru." }, turun = { "Harga mi naik, ramen mahal.", "Kedai sebelah kasih porsi dobel." } },
+		NEKO = { naik = { "Robot kucing pintar laris.", "Neko pamer robot nyapu joget." }, turun = { "Robot kucing ditarik, nyakar sofa.", "Robot kucing mogok kerja." } },
+		CRVN = { naik = { "Rute dagang baru dibuka.", "Festival gurun Sultan Sands." }, turun = { "Badai pasir seminggu.", "Unta-unta mogok jalan." } },
+		DUNE = { naik = { "Menara emas terjual habis.", "Sultan borong satu lantai penuh." }, turun = { "Lift menara rusak seminggu.", "Badai pasir bikin kaca buram." } },
+		EAGL = { naik = { "Orang kaya pamer Eagle Coin.", "Elang hinggap di kantor Eagle Coin." }, turun = { "Dompet Eagle Coin sempat error.", "Pemegang terbesar jual semua." } },
+		PENY = { naik = { "Toko Liberty Bay terima Penny Coin.", "Kolektor borong edisi lama." }, turun = { "Penny Coin kebanyakan beredar.", "Mesin parkir berhenti terima Penny." } },
+		USD  = { naik = { "Bank Liberty Bay naikkan suku bunga.", "Banyak yang nabung Dollar." }, turun = { "Kerupuk laris diekspor, Rupiah kuat.", "Ekonomi Liberty Bay melambat." } },
+	},
 	ASET_LIST        = FALLBACK_ASET,
 	ASET_BY_ID       = {},
 	rawHargaCache    = nil,
@@ -167,7 +193,11 @@ local ST = {
 	remoteBusy       = false,
 	remoteBusySince  = 0,
 	aiBusy           = false,
+	bgAiBusy         = false,
+	lastBgAiTs       = 0,
 	autoBusy         = false,
+	lastDcaTick      = {},
+	lastDcaPrice     = {},
 	hideBalance      = false,
 	panelVisible     = true,
 	dirtyTabs        = { market = true, auto = true, dompet = true },
@@ -428,10 +458,10 @@ function F.loadConfig()
 	if C.brainMode ~= "fast" and C.brainMode ~= "ai" then C.brainMode = "fast" end
 	if C.sizingMode ~= "agentic" and C.sizingMode ~= "manual" then C.sizingMode = "agentic" end
 	if not STYLES[C.stylePreset] then C.stylePreset = "sultan" end
-	if C.assetGroup ~= "semua" and C.assetGroup ~= "kripto" and C.assetGroup ~= "saham" and C.assetGroup ~= "cepat" then C.assetGroup = "cepat" end
+	if C.assetGroup ~= "semua" and C.assetGroup ~= "kripto" and C.assetGroup ~= "saham" and C.assetGroup ~= "cepat" then C.assetGroup = "semua" end
 	if type(sv.models) == "table" and #sv.models > 0 then C.models = sv.models end
 
-	for _, k in ipairs({ "webhookEnabled", "webhookOnTrade", "webhookOnRank", "autoRunReconnect", "autoRejoinOnError", "autoTrade", "paperTrade", "autoTopUp", "autoRotateStale", "noSellAtLoss" }) do
+	for _, k in ipairs({ "webhookEnabled", "webhookOnTrade", "webhookOnRank", "autoRunReconnect", "autoRejoinOnError", "autoTrade", "paperTrade", "autoTopUp", "autoRotateStale", "noSellAtLoss", "allowDca" }) do
 		if type(sv[k]) == "boolean" then C[k] = sv[k] end
 	end
 	local bounds = {
@@ -559,12 +589,30 @@ function F.initGameRefs()
 	-- Ambil Remote & Peringkat DULU (non-blocking, tidak boleh tertahan require() di executor mobile!)
 	pcall(function()
 		local rem = S.ReplicatedStorage:FindFirstChild("Remotes")
-		if rem then ST.FlopRemote = rem:FindFirstChild("Flop") end
+		if rem then
+			ST.FlopRemote       = rem:FindFirstChild("Flop")
+			ST.HpRemote         = rem:FindFirstChild("Hp")
+			ST.FlopBeritaRemote = rem:FindFirstChild("FlopBerita")
+		end
 	end)
 	pcall(function()
 		local pr = S.ReplicatedStorage:FindFirstChild("Peringkat")
 		if pr then ST.PeringkatTrader = pr:FindFirstChild("Trader") end
 	end)
+end
+
+function F.getBeritaAlasan(b)
+	if type(b) ~= "table" then return "" end
+	if ST.BeritaData and type(ST.BeritaData.alasan) == "function" then
+		local ok, s = pcall(ST.BeritaData.alasan, b)
+		if ok and type(s) == "string" and s ~= "" then return s end
+	end
+	local entry = ST.FALLBACK_BERITA[b.id]
+	local arr = entry and entry[(b.a or 0) > 0 and "naik" or "turun"]
+	if type(arr) == "table" and #arr > 0 then
+		return arr[((tonumber(b.n) or 0) % #arr) + 1] or ""
+	end
+	return ""
 end
 
 -- Muat modul opsional PasarData/BeritaData di thread terpisah agar jika require() hang di executor mobile, script TIDAK ikut macet!
@@ -834,7 +882,7 @@ function F.getRecentNews(id, jam)
 				local mag = math.clamp(math.abs(tonumber(b.p) or 0) / 15, 0, 1)
 				score += (b.a == 1 and 1 or -1) * mag / (1 + age * 0.45)
 				if not txt then
-					local alasan = ST.BeritaData and ST.BeritaData.alasan and ST.BeritaData.alasan(b) or ""
+					local alasan = F.getBeritaAlasan(b)
 					txt = ("%s%.1f%% (%dm lalu) %s"):format(b.a > 0 and "+" or "-", math.abs(b.p or 0), age, alasan)
 				end
 			end
@@ -898,19 +946,60 @@ function F.extractFeatures(id, hist, endIdx, jam, mem)
 		if hist[i] > hi12 then hi12 = hist[i] end
 		if hist[i] < lo12 then lo12 = hist[i] end
 	end
+	local lo3 = price
+	for i = math.max(1, endIdx - 3), endIdx do
+		if hist[i] < lo3 then lo3 = hist[i] end
+	end
+
+	local rangeSpan = math.max(hi12 - lo12, price * 0.005, 1e-6)
+	local rangePos  = math.clamp((price - lo12) / rangeSpan, 0, 1)
 
 	local toDasarPct = price > 0 and ((dasar / price - 1) * 100) or 0
 	local expectedEdge = math.max(toDasarPct * 0.6, 0) + (vol * 100 * math.max(0, -zScore) * 0.85)
 	local chg1t = (endIdx > 1 and hist[endIdx - 1] > 0) and ((price / hist[endIdx - 1] - 1) * 100) or 0
+	local velPrev = (endIdx > 2 and hist[endIdx - 2] > 0) and ((hist[endIdx - 1] / hist[endIdx - 2] - 1) * 100) or chg1t
+	local accel = chg1t - velPrev
 	local chg3t = (endIdx > 3 and hist[endIdx - 3] > 0) and ((price / hist[endIdx - 3] - 1) * 100) or chg1t
+
+	-- Anti-Falling-Knife & Deteksi Titik Terendah (Pivot Low siap mantul meroket!)
+	local isFallingKnife = (chg1t < -1.8 and accel < -0.3) or (chg1t < -3.0)
+	local diskonPct = dasar > 0 and ((1 - price / dasar) * 100) or 0
+	local isBottomRebound = (not isFallingKnife)
+		and (rangePos <= 0.28 or diskonPct >= 8.0)
+		and (diskonPct >= 4.5 or zScore <= -1.0 or (newsTxt and newsTxt:sub(1, 1) == "-"))
+		and (accel > 0 or chg1t >= -0.45 or rsi10 <= 38 or price > lo3 * 1.001)
+
+	-- Proyeksi Matematis +3m, +5m, +10m (berdasarkan rumus mean-reversion asli PasarData + momentum + berita)
+	local momDrift = math.clamp(((ema3 - ema10) / math.max(1e-6, ema10)) * 0.45, -0.06, 0.06)
+	local newsBounce = (newsTxt and newsTxt:sub(1, 1) == "-") and (vol * 0.6) or (f_news * vol * 0.35)
+	local function projK(k)
+		local ouLog = xLog * ((1 - tarik) ^ k)
+		local drift = momDrift * math.min(k, 5) * 0.32 + newsBounce * math.min(k, 4) * 0.25
+		local pK = dasar * math.exp(ouLog + drift)
+		return pK, price > 0 and ((pK / price - 1) * 100) or 0
+	end
+	local _, fc3m = projK(3)
+	local projP5, fc5m = projK(5)
+	local projP10, fc10m = projK(10)
+
+	local fcTag = "DATAR"
+	if isFallingKnife then fcTag = "PISAU JATUH"
+	elseif isBottomRebound and fc5m >= 2.0 then fcTag = "DASAR->MEROKET"
+	elseif fc5m >= 3.0 or fc10m >= 5.5 then fcTag = "CALON MEROKET"
+	elseif fc5m >= 1.0 then fcTag = "NAIK"
+	elseif fc5m <= -2.0 or (rangePos >= 0.82 and chg1t < -0.6) then fcTag = "RAWAN DROP"
+	end
 
 	return {
 		vec = { f_ou, f_mom, f_rsi, f_pat, f_news, 1.0 },
 		price = price, dasar = dasar, zScore = zScore, rsi = rsi10, ema3 = ema3, ema10 = ema10,
-		patKey = patKey, hi12 = hi12, lo12 = lo12, newsText = newsTxt, expectedEdge = expectedEdge,
-		diskonPct = dasar > 0 and ((1 - price / dasar) * 100) or 0,
+		patKey = patKey, hi12 = hi12, lo12 = lo12, lo3 = lo3, rangePos = rangePos,
+		newsText = newsTxt, expectedEdge = expectedEdge, diskonPct = diskonPct,
 		chg12h = (hist[1] and hist[1] > 0) and ((price / hist[1] - 1) * 100) or 0,
-		chg1t = chg1t, chg3t = chg3t,
+		chg1t = chg1t, chg3t = chg3t, accel = accel,
+		isFallingKnife = isFallingKnife, isBottomRebound = isBottomRebound,
+		forecast3m = fc3m, forecast5m = fc5m, forecast10m = fc10m,
+		projPrice5m = projP5, projPrice10m = projP10, forecastTag = fcTag,
 	}
 end
 
@@ -947,42 +1036,47 @@ function F.updateSGD(mem, vec, pUp, dir, patKey, ret)
 	return true
 end
 
--- Prediksi arah ke depan untuk keputusan SMART HOLD vs DROP
+-- Prediksi arah ke depan (+5m/+10m + Hybrid AI 9Router) untuk keputusan SMART HOLD vs DROP
 function F.predictForward(id)
 	local qI = ST.analysisById[id]
 	if not qI then return "HOLD", 50, "Data belum siap" end
 	local aiV = ST.aiVerdictById[id]
 
-	-- Jika ada verdict AI 9Router segar di tick ini, jadikan prioritas utama
-	if C.brainMode == "ai" and aiV and aiV.jam == ST.currentJam then
-		if aiV.action == "SELL" and aiV.confidence >= 60 then
+	-- Jika ada validasi AI 9Router segar (maks 2 tick terakhir, dari mode AI atau background hybrid), pakai sebagai validator utama!
+	if aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2 then
+		if (aiV.action == "SELL" or aiV.forecast5m == "DROP") and aiV.confidence >= 62 then
 			return "DROP", aiV.confidence, "AI 9Router prediksi DROP: " .. aiV.reason
-		elseif aiV.action == "BUY" and aiV.confidence >= 60 then
-			return "NAIK", aiV.confidence, "AI 9Router prediksi MASIH NAIK: " .. aiV.reason
+		elseif (aiV.action == "BUY" or aiV.forecast5m == "MEROKET" or aiV.isBottom) and aiV.confidence >= 62 then
+			return "NAIK", aiV.confidence, "AI 9Router prediksi " .. (aiV.forecast5m or "NAIK") .. ": " .. aiV.reason
+		elseif C.brainMode == "ai" then
+			return "HOLD", aiV.confidence, "AI 9Router saran HOLD: " .. aiV.reason
 		end
-		return "HOLD", aiV.confidence, "AI 9Router saran HOLD: " .. aiV.reason
 	end
 
-	-- Skor prediksi cepat (OU Mean-Reversion + Momentum + RSI + Gerak 1-3 tick)
+	-- Skor prediksi cepat + proyeksi 5-10 menit (OU Mean-Reversion + Range 12J + Velocity/Accel + RSI)
 	local dropRisk = 0
 	if qI.direction == "DROP" then dropRisk += 2 end
 	if qI.zScore >= 0.9 then dropRisk += 2 elseif qI.zScore >= 0.45 then dropRisk += 1 end
+	if (qI.rangePos or 0.5) >= 0.82 then dropRisk += 2 end
+	if (qI.forecast5m or 0) <= -1.8 then dropRisk += 2 end
 	if qI.rsi >= 66 then dropRisk += 1 end
 	if qI.chg1t < -0.5 then dropRisk += 2 end
 	if qI.ema3 < qI.ema10 then dropRisk += 1 end
 
 	local upPower = 0
 	if qI.direction == "NAIK" then upPower += 2 end
+	if qI.isBottomRebound then upPower += 3 end
+	if (qI.forecast5m or 0) >= 2.0 then upPower += 2 elseif (qI.forecast5m or 0) >= 0.8 then upPower += 1 end
 	if qI.zScore <= -0.7 then upPower += 2 elseif qI.zScore <= -0.2 then upPower += 1 end
-	if qI.chg1t > 0.6 and qI.chg3t > 0.8 then upPower += 2 end
+	if qI.chg1t > 0.5 and qI.chg3t > 0.8 then upPower += 2 end
 	if qI.ema3 > qI.ema10 and qI.rsi < 72 then upPower += 1 end
 
 	if dropRisk >= upPower + 2 then
-		return "DROP", math.clamp(55 + dropRisk * 6, 55, 95), "Prediksi akan DROP (sudah tinggi / mulai berbalik turun)"
+		return "DROP", math.clamp(55 + dropRisk * 5, 55, 96), ("Prediksi akan DROP (+5m: %+.1f%%)"):format(qI.forecast5m or 0)
 	elseif upPower >= dropRisk + 2 then
-		return "NAIK", math.clamp(55 + upPower * 6, 55, 95), "Prediksi MASIH NAIK (momentum kuat / belum overbought)"
+		return "NAIK", math.clamp(55 + upPower * 5, 55, 96), ("Prediksi %s (+5m: %+.1f%%, +10m: %+.1f%%)"):format(qI.forecastTag or "NAIK", qI.forecast5m or 0, qI.forecast10m or 0)
 	end
-	return "HOLD", 55, "Prediksi DATAR / HOLD (tenaga mulai melambat)"
+	return "HOLD", 55, ("Prediksi DATAR (+5m: %+.1f%%)"):format(qI.forecast5m or 0)
 end
 
 function F.evaluateAll(isNewTick)
@@ -1016,13 +1110,20 @@ function F.evaluateAll(isNewTick)
 			end
 
 			local wr = mem.stats.total > 0 and (mem.stats.correct / mem.stats.total * 100) or 0
-			local score = conf + math.max(0, -ft.zScore * 16) + math.min(25, ft.expectedEdge * 1.5) + (FAST_ASSETS[a.id] and 8 or 0)
+			-- Prioritas Tier Risiko: HIGH RISK (liar) > MEDIUM (sedang) > LOW (stabil) + bonus Bottom Sniper & Proyeksi +5m!
+			local riskBonus = a.sifat == "liar" and 18 or (a.sifat == "sedang" and 8 or 0)
+			local bottomBonus = ft.isBottomRebound and 16 or (ft.isFallingKnife and -20 or 0)
+			local score = conf + riskBonus + bottomBonus + math.max(0, -ft.zScore * 14) + math.clamp((ft.forecast5m or 0) * 3.5, -10, 22) + math.min(20, ft.expectedEdge * 1.2)
 			ST.analysisById[a.id] = {
 				id = a.id, nama = a.nama, jenis = a.jenis, sifat = a.sifat, dasar = ft.dasar,
-				price = curP, chg12h = ft.chg12h, chg1t = ft.chg1t, chg3t = ft.chg3t,
-				hi12 = ft.hi12, lo12 = ft.lo12, ema3 = ft.ema3, ema10 = ft.ema10,
+				price = curP, chg12h = ft.chg12h, chg1t = ft.chg1t, chg3t = ft.chg3t, accel = ft.accel,
+				hi12 = ft.hi12, lo12 = ft.lo12, lo3 = ft.lo3, rangePos = ft.rangePos,
+				ema3 = ft.ema3, ema10 = ft.ema10,
 				diskonPct = ft.diskonPct, zScore = ft.zScore, rsi = ft.rsi, newsText = ft.newsText,
 				expectedEdge = ft.expectedEdge, score = score,
+				isFallingKnife = ft.isFallingKnife, isBottomRebound = ft.isBottomRebound,
+				forecast3m = ft.forecast3m, forecast5m = ft.forecast5m, forecast10m = ft.forecast10m,
+				projPrice5m = ft.projPrice5m, projPrice10m = ft.projPrice10m, forecastTag = ft.forecastTag,
 				direction = dir, action = act, confidence = conf, winrate = wr,
 				humanReason = F.makeHumanReason(a, curP, ft.dasar, ft.zScore, ft.rsi, ft.chg1t, act, ft.newsText),
 			}
@@ -1031,7 +1132,7 @@ function F.evaluateAll(isNewTick)
 	if dirty then F.saveMemory() end
 end
 
-------------------- 9ROUTER AI CLIENT (3-COMBO FALLBACK) -------------------
+------------------- 9ROUTER AI CLIENT (3-COMBO FALLBACK + BACKGROUND HYBRID) -------------------
 function F.query9Router(assetId)
 	local req = F.getHttpRequest()
 	if not req then return nil, "Executor tidak support request()" end
@@ -1041,22 +1142,25 @@ function F.query9Router(assetId)
 	if not info then return nil, "Data harga belum siap" end
 
 	local tail = {}
-	for i = math.max(1, #hist - 15), #hist do tail[#tail + 1] = tostring(hist[i]) end
+	for i = math.max(1, #hist - 19), #hist do tail[#tail + 1] = tostring(hist[i]) end
 	local acc   = F.getActiveAccount()
-	local owned = (acc and acc.aset and acc.aset[assetId]) or 0
-	local modal = (acc and acc.modal and acc.modal[assetId]) or 0
+	local owned = (acc and acc.aset and tonumber(acc.aset[assetId])) or 0
+	local modal = (acc and acc.modal and tonumber(acc.modal[assetId])) or 0
+	local avgModal = owned > 0 and (modal / owned) or 0
 	local _, sellP = F.getBuySellPrice(assetId)
 	local curVal = owned * (sellP or info.price)
 	local pnlRp  = owned > 0 and (curVal - modal) or 0
 	local pnlPct = (owned > 0 and modal > 0) and ((curVal / modal - 1) * 100) or 0
+	local dropAvgPct = avgModal > 0 and ((1 - info.price / avgModal) * 100) or 0
 
-	local sysPrompt = "Kamu asisten Smart Trading FLOP Roblox (harga cenderung kembali ke harga normal + berita). Fokus: bantu putuskan apakah ke depan akan NAIK (BUY/HOLD) atau DROP (SELL) agar profit 500M-1T maksimal dan hindari rugi besar. Balas HANYA JSON valid tanpa markdown: {\"action\":\"BUY|SELL|HOLD\",\"confidence\":0-100,\"reason\":\"alasan singkat max 16 kata bahasa Indonesia\"}"
+	local sysPrompt = "Kamu analis quant FLOP Roblox (mean-reversion ke harga normal + berita). Nilai apakah grafik 5-10 menit ke depan akan MEROKET dari titik terendah, NAIK, DATAR, atau DROP jauh. Jangan suruh beli jika masih pisau jatuh! Balas HANYA JSON valid tanpa markdown: {\"action\":\"BUY|SELL|HOLD\",\"is_bottom\":true|false,\"forecast_5m\":\"MEROKET|NAIK|DATAR|DROP\",\"confidence\":0-100,\"reason\":\"alasan singkat max 16 kata bahasa Indonesia\"}"
 	local userPrompt = table.concat({
-		("Aset: %s (%s, %s, sifat=%s)"):format(info.id, info.nama, info.jenis, info.sifat),
-		("Harga: %s | Normal: %s | Diskon: %+.1f%% | 1t: %+.2f%% | 12J: %+.1f%%"):format(tostring(info.price), tostring(info.dasar), info.diskonPct, info.chg1t, info.chg12h),
-		("Analisa cepat: %s (%d%%) | Berita: %s"):format(info.direction, info.confidence, info.newsText or "tidak ada"),
-		("Posisi kita: Nilai=%s | Untung/Rugi=%s (%+.1f%%) | Target=%s s/d %s"):format(F.formatRp(curVal), F.formatRp(pnlRp), pnlPct, F.formatRp(C.minProfitRp), F.formatRp(C.maxProfitRp)),
-		("16 harga terakhir: [%s]"):format(table.concat(tail, ", ")),
+		("Aset: %s (%s, %s, risiko=%s)"):format(info.id, info.nama, info.jenis, info.sifat),
+		("Harga: %s | Normal: %s | Low12J: %s | High12J: %s | PosisiDariDasar: %.0f%%"):format(tostring(info.price), tostring(info.dasar), tostring(info.lo12), tostring(info.hi12), (info.rangePos or 0.5) * 100),
+		("Diskon: %+.1f%% | 1t: %+.2f%% | 3t: %+.2f%% | Accel: %+.2f | RSI: %.0f"):format(info.diskonPct, info.chg1t, info.chg3t, info.accel or 0, info.rsi),
+		("Proyeksi lokal: %s (+5m=%+.1f%%, +10m=%+.1f%%) | Berita: %s"):format(info.forecastTag or "-", info.forecast5m or 0, info.forecast10m or 0, info.newsText or "tidak ada"),
+		("Posisi kita: ModalAvg=%s (TurunDrAvg=%+.1f%%) | Nilai=%s | Untung/Rugi=%s (%+.1f%%)"):format(F.formatRp(avgModal), dropAvgPct, F.formatRp(curVal), F.formatRp(pnlRp), pnlPct),
+		("20 harga terakhir: [%s]"):format(table.concat(tail, ", ")),
 	}, "\n")
 
 	local url = F.trim(C.baseUrl):gsub("/+$", "") .. "/chat/completions"
@@ -1066,7 +1170,7 @@ function F.query9Router(assetId)
 		local mName = F.trim(mRaw)
 		if mName ~= "" then
 			local body = S.HttpService:JSONEncode({
-				model = mName, temperature = 0.2, max_tokens = 180,
+				model = mName, temperature = 0.2, max_tokens = 200,
 				messages = { { role = "system", content = sysPrompt }, { role = "user", content = userPrompt } },
 			})
 			local okReq, res = pcall(req, {
@@ -1085,9 +1189,13 @@ function F.query9Router(assetId)
 					if okP and type(tbl) == "table" then
 						local act = tostring(tbl.action or "HOLD"):upper()
 						if act ~= "BUY" and act ~= "SELL" and act ~= "HOLD" then act = "HOLD" end
+						local fc5 = tostring(tbl.forecast_5m or "DATAR"):upper()
+						if fc5 ~= "MEROKET" and fc5 ~= "NAIK" and fc5 ~= "DATAR" and fc5 ~= "DROP" then fc5 = "DATAR" end
 						ST.activeModelStr = mName .. (idx > 1 and " (cadangan)" or "")
 						return {
 							action = act,
+							isBottom = tbl.is_bottom == true,
+							forecast5m = fc5,
 							confidence = math.clamp(math.floor(tonumber(tbl.confidence) or 50), 0, 100),
 							reason = tostring(tbl.reason or "Analisa selesai."):sub(1, 150),
 							model = mName, jam = ST.currentJam,
@@ -1104,6 +1212,26 @@ function F.query9Router(assetId)
 		end
 	end
 	return nil, lastErr
+end
+
+-- Validator AI 9Router non-blocking di background (jalan diam-diam jika API Key terisi, 0 lag UI!)
+function F.triggerBgAiValidation(assetId, contextLabel)
+	if not ST.alive or F.trim(C.apiKey) == "" or ST.bgAiBusy or ST.aiBusy then return end
+	if (os.clock() - ST.lastBgAiTs) < 3.5 then return end
+	local old = ST.aiVerdictById[assetId]
+	if old and old.jam and (ST.currentJam - old.jam) <= 1 then return end
+	ST.bgAiBusy = true
+	ST.lastBgAiTs = os.clock()
+	task.spawn(function()
+		local ok, v = pcall(F.query9Router, assetId)
+		ST.bgAiBusy = false
+		if ok and type(v) == "table" then
+			ST.aiVerdictById[assetId] = v
+			local bTag = v.isBottom and " [DASAR]" or ""
+			F.pushLog(("AI BG (%s): %s%s -> %s / %s (%d%%)"):format(contextLabel or "Validasi", assetId, bTag, v.action, v.forecast5m or "-", v.confidence))
+			if ST.alive then pcall(F.refreshAllUI, false) end
+		end
+	end)
 end
 
 ------------------- EKSEKUSI BELI / JUAL / DOMPET (+ MODE LATIHAN) -------------------
@@ -1170,6 +1298,17 @@ function F.refreshAkun(silent)
 		return true
 	end
 	local _, err = F.invokeFlop("akun")
+	-- Fallback dari source HpClient: jika HP belum pernah dibuka di server & "akun" gagal, pulse Hp:FireServer("buka", true) lalu coba lagi 1x
+	if err and ST.akunData == nil and not ST.hpPulseDone then
+		if not ST.HpRemote then F.initGameRefs() end
+		if ST.HpRemote then
+			ST.hpPulseDone = true
+			pcall(function() ST.HpRemote:FireServer("buka", true) end)
+			task.wait(0.2)
+			_, err = F.invokeFlop("akun")
+			pcall(function() ST.HpRemote:FireServer("buka", false) end)
+		end
+	end
 	if err then
 		if not silent then F.pushLog("Sync akun gagal: " .. tostring(err)) end
 		return false
@@ -1308,7 +1447,7 @@ function F.executeWallet(mode, rp)
 	return true, "OK"
 end
 
-------------------- MESIN SMART AUTO BUY & SELL (500M - 1T + DROP/HOLD) -------------------
+------------------- MESIN SMART AUTO BUY & SELL v5.1 (BOTTOM SNIPER + UNLIMITED RIDE + AVERAGE-DOWN) -------------------
 function F.isAssetInGroup(a, st)
 	if not a or a.jenis == "Valas" then return false end
 	if C.assetGroup == "cepat" then return FAST_ASSETS[a.id] == true
@@ -1318,35 +1457,59 @@ function F.isAssetInGroup(a, st)
 	return st.allowLiar or a.sifat ~= "liar"
 end
 
--- Skor Validitas Agentic (0..5 bukti) -> otomatis tentukan 25% / 50% / 75% / 100% ALL-IN
+function F.getRiskTier(sifat)
+	if sifat == "liar" then return 3      -- Prioritas #1: HIGH RISK (gerak paling kencang & cepat untung besar)
+	elseif sifat == "sedang" then return 2 -- Prioritas #2: MEDIUM RISK
+	end
+	return 1                               -- Prioritas #3: LOW RISK
+end
+
+function F.isBreakoutValid(qI)
+	if not qI or qI.isFallingKnife then return false end
+	return (qI.ema3 or 0) > (qI.ema10 or 0)
+		and (qI.chg1t or 0) >= 0.4
+		and (qI.chg3t or 0) >= 0.8
+		and (qI.rsi or 50) >= 40 and (qI.rsi or 50) <= 68
+		and qI.direction ~= "DROP"
+		and (qI.forecast5m or 0) >= 0.5
+end
+
+-- Skor Validitas Agentic (0..5 bukti) -> bebas pasang 25% / 50% / 75% / 100% ALL-IN saat sinyal kuat!
 function F.scoreBuyConviction(qI, aiV)
 	if not qI then return 0, "Data belum siap" end
 	local score, notes = 0, {}
-	if qI.diskonPct >= 6.0 or qI.zScore <= -1.1 then
+	local isBreakout = F.isBreakoutValid(qI)
+	if qI.isBottomRebound then
+		score += 2
+		table.insert(notes, ("DASAR %.0f%% (diskon %.0f%%)"):format((qI.rangePos or 0) * 100, math.max(0, qI.diskonPct)))
+	elseif qI.diskonPct >= 5.5 or qI.zScore <= -1.0 then
 		score += 1
 		table.insert(notes, ("diskon %.0f%%"):format(math.max(0, qI.diskonPct)))
+	elseif isBreakout and (qI.chg3t or 0) >= 1.2 then
+		score += 1
+		table.insert(notes, ("breakout +%.1f%%"):format(qI.chg3t or 0))
 	end
-	if (qI.chg1t >= -1.2 and qI.rsi <= 44) or qI.chg1t > 0.35 then
+	if (qI.forecast5m or 0) >= 2.2 or (qI.forecast10m or 0) >= 4.0 then
+		score += 1
+		table.insert(notes, ("+5m %+.1f%%"):format(qI.forecast5m or 0))
+	elseif (qI.chg1t >= -0.8 and qI.rsi <= 42) or qI.chg1t > 0.35 then
 		score += 1
 		table.insert(notes, qI.chg1t > 0.35 and "mulai mantul" or "jenuh jual")
 	end
-	if qI.winrate >= 54 or qI.confidence >= 70 then
+	if qI.sifat == "liar" or qI.winrate >= 54 or qI.confidence >= 68 then
 		score += 1
-		table.insert(notes, ("yakin %d%%"):format(qI.confidence))
+		table.insert(notes, qI.sifat == "liar" and "HIGH RISK" or ("yakin %d%%"):format(qI.confidence))
 	end
-	if (qI.expectedEdge or 0) >= 3.0 and (FAST_ASSETS[qI.id] or (qI.expectedEdge or 0) >= 5.0) then
-		score += 1
-		table.insert(notes, "gerak kencang")
-	end
-	if aiV and aiV.jam == ST.currentJam then
-		if aiV.action == "BUY" and aiV.confidence >= 70 then
+	if aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2 then
+		if (aiV.action == "BUY" or aiV.isBottom or aiV.forecast5m == "MEROKET") and aiV.confidence >= 65 then
 			score += 1
-			table.insert(notes, "AI setuju")
+			table.insert(notes, "AI:" .. (aiV.forecast5m or "BUY"))
 		end
-	elseif (qI.direction == "NAIK" and qI.confidence >= 74) or (qI.newsText and qI.newsText:sub(1, 1) == "-") then
+	elseif (qI.direction == "NAIK" and qI.confidence >= 70) or (qI.newsText and qI.newsText:sub(1, 1) == "-") then
 		score += 1
 		table.insert(notes, (qI.newsText and qI.newsText:sub(1, 1) == "-") and "berita anjlok" or "tren naik")
 	end
+	score = math.clamp(score, 0, 5)
 	return score, (#notes > 0 and table.concat(notes, ", ") or "sinyal awal")
 end
 
@@ -1357,59 +1520,117 @@ function F.decideAgenticBuy(qI, aiV)
 		return pct, score, ("Manual %d%% (%d/5: %s)"):format(pct, score, summary)
 	end
 
-	-- Mode Agentic Smart: fleksibel memilih 25% / 50% / 75% / 100% sesuai bukti valid
+	-- Mode Agentic Bebas: langsung pasang porsi besar (50% / 75% / 100% ALL-IN) saat titik terendah / calon meroket!
 	local pct = 25
-	if score >= 5 or (score == 4 and qI.diskonPct >= 11 and ST.winStreak >= 2) then
+	local aiConfirms = aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2 and (aiV.isBottom or aiV.forecast5m == "MEROKET" or (aiV.action == "BUY" and aiV.confidence >= 72))
+	local aiWarnsDrop = aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2 and (aiV.forecast5m == "DROP" or (aiV.action == "SELL" and aiV.confidence >= 68))
+
+	if score >= 5 or (qI.isBottomRebound and score >= 4 and ((qI.forecast5m or 0) >= 3.0 or aiConfirms)) then
 		pct = 100
-	elseif score >= 4 then
+	elseif score >= 4 or (qI.isBottomRebound and score >= 3 and qI.sifat == "liar") then
 		pct = 75
-	elseif score >= 3 then
+	elseif score >= 3 or qI.isBottomRebound then
 		pct = 50
 	end
 
-	-- Adaptasi risiko agen: jika baru rugi >= 2x beruntun, tahan porsi maks 50% sampai menang lagi
 	local riskNote = ""
-	if ST.lossStreak >= 2 and pct > 50 then
+	if aiWarnsDrop then
+		pct = 0
+		riskNote = " [AI cegah: rawan DROP]"
+	elseif ST.lossStreak >= 2 and pct > 50 and not aiConfirms then
 		pct = 50
 		riskNote = " [rem risiko]"
-	end
-
-	-- Jika mode AI aktif tapi AI ragu/HOLD pada kandidat 75%-100%, agen turunkan porsi
-	if C.brainMode == "ai" and aiV and aiV.jam == ST.currentJam and aiV.action ~= "BUY" and pct > 25 then
-		pct = 25
-		riskNote = " [AI hati-hati]"
 	end
 
 	local label = pct == 100 and "ALL-IN 100%" or (pct .. "%")
 	return pct, score, ("Agentic %s (%d/5: %s)%s"):format(label, score, summary, riskNote)
 end
 
+-- Hitung modal beli murni dari SALDO TUNAI FLOP (bebas pasang 25% s/d 100% ALL-IN!)
 function F.calcOrderRp(kpi, pctOverride, allowFullAllIn)
 	local minO = (ST.PasarData and ST.PasarData.MIN_ORDER) or 1000
+	local saldoTunai = math.max(0, math.floor(tonumber(kpi and kpi.saldo) or 0))
+	if saldoTunai < minO then return 0 end
 	local pct = math.clamp(tonumber(pctOverride) or C.orderPct or 50, 5, 100)
 	local noReserve = allowFullAllIn or pct >= 75
-	local cadangan = noReserve and 0 or (kpi.totalVal * 0.10)
-	local siapPakai = math.max(0, math.floor(kpi.saldo - cadangan))
-	if siapPakai < minO then return 0 end
+	local cadangan = noReserve and 0 or math.floor(saldoTunai * 0.05)
+	local siapPakai = math.max(minO, saldoTunai - cadangan)
+	siapPakai = math.min(saldoTunai, siapPakai)
 	local nominal = pct >= 100 and siapPakai or math.floor(siapPakai * (pct / 100))
 	return math.max(minO, math.min(siapPakai, nominal))
 end
 
+-- Scan aset BARU (belum dimiliki) diurutkan: HIGH RISK -> MEDIUM -> LOW + Bottom Sniper & Proyeksi +5m/+10m!
 function F.getBestBuyCandidates(acc, st)
 	local out = {}
 	for _, a in ipairs(F.getActiveAssets()) do
 		if F.isAssetInGroup(a, st) then
-			local owned = (acc and acc.aset and acc.aset[a.id]) or 0
+			local owned = (acc and acc.aset and tonumber(acc.aset[a.id])) or 0
 			local cooled = (ST.currentJam - (ST.lastTradeTick[a.id] or -999)) >= 2
 			local qI = ST.analysisById[a.id]
-			if owned <= 0 and cooled and qI and (qI.expectedEdge or 0) >= 1.1 then
-				if qI.action == "BUY" or qI.zScore <= st.maxZ or qI.diskonPct >= 3.0 then
+			if owned <= 0 and cooled and qI and not qI.isFallingKnife then
+				local jalurDasar = qI.isBottomRebound or ((qI.expectedEdge or 0) >= 1.0 and (qI.action == "BUY" or qI.zScore <= st.maxZ or qI.diskonPct >= 3.5 or (qI.newsText and qI.newsText:sub(1, 1) == "-")))
+				local jalurBreakout = F.isBreakoutValid(qI)
+				if jalurDasar or jalurBreakout then
 					table.insert(out, qI)
 				end
 			end
 		end
 	end
-	table.sort(out, function(a, b) return (a.score or 0) > (b.score or 0) end)
+	table.sort(out, function(a, b)
+		-- Prioritas utama: HIGH RISK (3) > MEDIUM (2) > LOW (1), lalu Bottom Sniper & skor prediksi!
+		local ta, tb = F.getRiskTier(a.sifat), F.getRiskTier(b.sifat)
+		local ba = (a.isBottomRebound and 20 or 0) + (ta * 15) + (a.score or 0) + (F.isBreakoutValid(a) and 6 or 0)
+		local bb = (b.isBottomRebound and 20 or 0) + (tb * 15) + (b.score or 0) + (F.isBreakoutValid(b) and 6 or 0)
+		return ba > bb
+	end)
+	return out
+end
+
+-- Evaluasi Smart Average-Down Modal Rata-Rata (cth: SNDL modal avg 340 anjlok ke 150 -> serok 50%/75%/100%!)
+function F.evaluateAverageDown(acc)
+	local out = {}
+	if not C.allowDca or not acc or type(acc.aset) ~= "table" then return out end
+	for id, qtyRaw in pairs(acc.aset) do
+		local qty = tonumber(qtyRaw) or 0
+		if qty > 0 then
+			local meta = ST.ASET_BY_ID[id]
+			local qI = ST.analysisById[id]
+			if meta and meta.jenis ~= "Valas" and qI and not qI.isFallingKnife then
+				local modal = (acc.modal and tonumber(acc.modal[id])) or 0
+				local avgModal = modal / qty
+				local curP = qI.price or F.getAssetPrice(id) or 0
+				if avgModal > 0 and curP > 0 and curP < avgModal then
+					local dropFromAvgPct = (1 - curP / avgModal) * 100
+					local lastPrice = ST.lastDcaPrice[id]
+					local fellAgain = (not lastPrice) or (curP <= lastPrice * 0.85)
+					local cooled = (ST.currentJam - (ST.lastDcaTick[id] or -999)) >= 3
+					local aiV = ST.aiVerdictById[id]
+					local aiOk = aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2 and (aiV.isBottom or aiV.action == "BUY" or aiV.forecast5m == "MEROKET")
+					local aiDrop = aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2 and (aiV.forecast5m == "DROP" or (aiV.action == "SELL" and aiV.confidence >= 68))
+					local readyBounce = qI.isBottomRebound or (qI.forecast5m or 0) >= 1.5 or (qI.forecast10m or 0) >= 3.0 or aiOk
+
+					if dropFromAvgPct >= 15 and readyBounce and not aiDrop and (cooled or fellAgain) then
+						local pct = 50
+						if dropFromAvgPct >= 40 or (dropFromAvgPct >= 30 and (qI.isBottomRebound or aiOk)) then
+							pct = 100
+						elseif dropFromAvgPct >= 25 then
+							pct = 75
+						end
+						if C.sizingMode == "manual" then pct = math.clamp(math.floor(C.orderPct or 50), 25, 100) end
+						table.insert(out, {
+							id = id, avgModal = avgModal, curPrice = curP, dropPct = dropFromAvgPct,
+							pct = pct, tier = F.getRiskTier(meta.sifat), qI = qI,
+						})
+					end
+				end
+			end
+		end
+	end
+	table.sort(out, function(a, b)
+		if a.dropPct ~= b.dropPct then return a.dropPct > b.dropPct end
+		return a.tier > b.tier
+	end)
 	return out
 end
 
@@ -1418,21 +1639,22 @@ function F.runAutoTrade(isManualTrigger)
 	if ST.autoBusy then return end
 	ST.autoBusy = true
 	local okRun, errRun = pcall(function()
-		if not F.refreshAkun() then return end
+		if not F.refreshAkun(false) then return end
 		local acc = F.getActiveAccount()
 		if not acc then return end
 		local st = F.getStyle()
 		local fee = F.getFeeRate()
 		local candsPreview = F.getBestBuyCandidates(acc, st)
-		local adaPeluangBagus = #candsPreview > 0 and (candsPreview[1].diskonPct >= 5 or candsPreview[1].confidence >= 68)
+		local adaPeluangBagus = #candsPreview > 0 and (candsPreview[1].isBottomRebound or candsPreview[1].diskonPct >= 5 or candsPreview[1].confidence >= 68 or F.isBreakoutValid(candsPreview[1]))
 
-		-- 1. SMART MANAGER UNTUK ASET YANG SEDANG DIPEGANG (500M-1T + ANALISA DROP/HOLD)
-		for id, qty in pairs(acc.aset or {}) do
-			if type(qty) == "number" and qty > 0 then
+		-- TAHAP 1: SMART UNLIMITED RIDE (500M -> TANPA BATAS! JUAL CEPAT SEBELUM DROP JAUH + ANTI-MINUS)
+		for id, qtyRaw in pairs(acc.aset or {}) do
+			local qty = tonumber(qtyRaw) or 0
+			if qty > 0 then
 				local meta = ST.ASET_BY_ID[id]
 				if not (meta and meta.jenis == "Valas") then
 					local _, sellP = F.getBuySellPrice(id)
-					local modal = (acc.modal and acc.modal[id]) or 0
+					local modal = (acc.modal and tonumber(acc.modal[id])) or 0
 					local netVal = qty * (sellP or 0) * (1 - fee)
 					local pnlRp  = netVal - modal
 					local pnlPct = modal > 0 and ((netVal / modal - 1) * 100) or 0
@@ -1442,115 +1664,141 @@ function F.runAutoTrade(isManualTrigger)
 					if not ST.entryTickById[id] then ST.entryTickById[id] = ST.currentJam end
 					local heldTicks = math.max(0, ST.currentJam - ST.entryTickById[id])
 
-					-- Jika mode AI aktif dan sudah masuk zona profit atau rawan rugi, minta cek AI 9Router
 					local useRpMode = (C.minProfitRp or 0) > 0
 					local inProfitZone = useRpMode and (pnlRp >= C.minProfitRp) or (pnlPct >= C.takeProfitPct)
 					local hitMaxRp = useRpMode and (C.maxProfitRp or 0) > 0 and (pnlRp >= C.maxProfitRp)
-					if C.brainMode == "ai" and F.trim(C.apiKey) ~= "" and (inProfitZone or pnlPct <= -(C.stopLossPct * 0.6)) then
-						local oldAi = ST.aiVerdictById[id]
-						if not oldAi or oldAi.jam ~= ST.currentJam then
-							F.fetchAiSync(id)
-							task.wait(0.3)
+					local qI = ST.analysisById[id]
+					local aiV = ST.aiVerdictById[id]
+
+					-- Panggil AI 9Router di background (non-blocking) jika masuk zona untung atau rawan drop puncak!
+					if inProfitZone or (pnlRp > 0 and qI and (qI.rangePos or 0) >= 0.80) then
+						if C.brainMode == "ai" and F.trim(C.apiKey) ~= "" then
+							if not aiV or aiV.jam ~= ST.currentJam then F.fetchAiSync(id); task.wait(0.25); aiV = ST.aiVerdictById[id] end
+						else
+							F.triggerBgAiValidation(id, "Profit")
 						end
 					end
 
-					local fwd, fwdConf, fwdWhy = F.predictForward(id)
-					local qI = ST.analysisById[id]
-					local jarakTurun = (ST.pumpLockById[id] and (ST.currentJam - ST.pumpLockById[id]) <= 3) and 1.2 or 2.0
+					local fwd, fwdConf = F.predictForward(id)
+					local jarakTurun = (ST.pumpLockById[id] and (ST.currentJam - ST.pumpLockById[id]) <= 3) and 1.2 or 2.2
 					local peakPct = ST.peakPnlById[id]
+
+					-- Deteksi DROP JAUH (Big Drop Protection): langsung kunci untung sebelum berbalik rugi!
+					local aiSaysBigDrop = aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2 and (aiV.forecast5m == "DROP" or (aiV.action == "SELL" and aiV.confidence >= 72))
+					local isBigDropWarning = pnlRp > 0 and (
+						(fwd == "DROP" and qI and ((qI.rangePos or 0) >= 0.80 or (qI.forecast5m or 0) <= -2.2 or (qI.chg1t or 0) <= -1.2))
+						or (aiSaysBigDrop and pnlPct >= 2.0)
+					)
 
 					local shouldSell, sellWhy = false, ""
 
 					if hitMaxRp and pnlRp > 0 then
-						-- Sudah tembus target MAX (misal >= 1T): panen langsung kecuali masih terbang kencang!
-						if fwd == "NAIK" and qI and qI.chg1t > 1.2 then
-							ST.smartStatusById[id] = ("Untung +%s (>= Max) • Masih NAIK -> TAHAN puncak!"):format(F.formatRp(pnlRp))
+						-- Opsional hanya jika user manual mengisi Max Target > 0; jika 0 = Unlimited Ride!
+						if fwd == "NAIK" and qI and (qI.chg1t > 0.8 or (qI.forecast5m or 0) >= 1.5) then
+							ST.smartStatusById[id] = ("Untung +%s -> Masih MEROKET, lanjut tahan!"):format(F.formatRp(pnlRp))
 						else
 							shouldSell = true
 							sellWhy = ("Target Max Tercapai (+%s) — %s"):format(F.formatRp(pnlRp), fwd)
 						end
 					elseif inProfitZone and pnlRp > 0 then
-						-- Masuk zona untung (misal 500M - 1T, atau >= Target %): SMART DECISION!
-						if fwd == "DROP" then
+						-- UNLIMITED RIDE: selama masih NAIK/MEROKET terus tahan biar tembus >1T; begitu prediksi DROP / berbalik puncak -> JUAL!
+						if fwd == "DROP" or aiSaysBigDrop then
 							shouldSell = true
-							sellWhy = ("Smart Lock +%s (Prediksi akan DROP %d%%)"):format(F.formatRp(pnlRp), fwdConf)
+							sellWhy = ("Smart Lock +%s (Prediksi DROP %d%%, +5m: %+.1f%%)"):format(F.formatRp(pnlRp), fwdConf, qI and qI.forecast5m or 0)
 						elseif peakPct >= (pnlPct + jarakTurun) then
 							shouldSell = true
 							sellWhy = ("Amankan Puncak +%s (turun -%.1f%% dari peak)"):format(F.formatRp(pnlRp), peakPct - pnlPct)
-						elseif fwd == "HOLD" and useRpMode and pnlRp >= (C.minProfitRp + (math.max(0, C.maxProfitRp - C.minProfitRp) * 0.5)) then
-							shouldSell = true
-							sellWhy = ("Smart Panen +%s (mulai datar/HOLD)"):format(F.formatRp(pnlRp))
 						else
-							ST.smartStatusById[id] = ("Untung +%s • Prediksi %s -> TAHAN kejar %s"):format(F.formatRp(pnlRp), fwd, useRpMode and F.formatRp(C.maxProfitRp) or ("+" .. C.takeProfitPct .. "%"))
+							ST.smartStatusById[id] = ("Untung +%s • %s (+5m %+.1f%%) -> TAHAN UNLIMITED!"):format(F.formatRp(pnlRp), fwd, qI and qI.forecast5m or 0)
 						end
+					elseif isBigDropWarning then
+						-- Kunci untung lebih awal sebelum DROP JAUH (walau belum 500M, daripada berubah jadi rugi!)
+						shouldSell = true
+						sellWhy = ("Kunci Untung +%s SEBELUM DROP JAUH (+5m: %+.1f%%)"):format(F.formatRp(pnlRp), qI and qI.forecast5m or 0)
 					elseif (not C.noSellAtLoss) and pnlPct <= -C.stopLossPct then
-						-- Batas rugi (hanya jalan jika Anti-Jual Minus dimatikan)
 						shouldSell = true
 						sellWhy = ("Batas Rugi (%.1f%% / %s)"):format(pnlPct, F.formatRp(pnlRp))
 					elseif (not C.noSellAtLoss) and pnlPct <= -(C.stopLossPct * 0.65) and fwd == "DROP" and fwdConf >= 65 then
-						-- Smart Cut-Loss (hanya jalan jika Anti-Jual Minus dimatikan)
 						shouldSell = true
 						sellWhy = ("Smart Cut-Loss %.1f%% (Prediksi terus DROP)"):format(pnlPct)
 					elseif C.autoRotateStale and heldTicks >= 15 and pnlPct <= 1.5 and adaPeluangBagus and fwd ~= "NAIK" and (pnlRp > 0 or (not C.noSellAtLoss and pnlPct >= -1.0)) then
-						-- Auto-Rotasi: jika Anti-Jual Minus aktif, wajib sudah untung bersih > Rp0!
 						shouldSell = true
-						sellWhy = ("Rotasi Aset Macet (%d mnt, +%s) -> pindah ke diskon"):format(heldTicks, F.formatRp(pnlRp))
+						sellWhy = ("Rotasi Aset Macet (%d mnt, +%s) -> pindah ke titik dasar"):format(heldTicks, F.formatRp(pnlRp))
 					else
 						if pnlRp > 0 then
-							ST.smartStatusById[id] = ("+%s (%+.1f%%) • Prediksi %s -> TAHAN"):format(F.formatRp(pnlRp), pnlPct, fwd)
+							ST.smartStatusById[id] = ("+%s (%+.1f%%) • +5m %+.1f%% -> TAHAN"):format(F.formatRp(pnlRp), pnlPct, qI and qI.forecast5m or 0)
 						else
-							ST.smartStatusById[id] = ("%s (%+.1f%%) • %s"):format(F.formatRp(pnlRp), pnlPct, C.noSellAtLoss and "ANTI-MINUS: HOLD tunggu untung!" or ("Prediksi " .. fwd .. " -> Pantau"))
+							local avgM = modal / qty
+							local dropAvg = avgM > 0 and ((1 - (sellP or 0) / avgM) * 100) or 0
+							local dcaHint = (C.allowDca and dropAvg >= 15) and (" • Siap Serok (-" .. string.format("%.0f%%", dropAvg) .. " dr Avg)") or ""
+							ST.smartStatusById[id] = ("%s (%+.1f%%) • %s%s"):format(F.formatRp(pnlRp), pnlPct, C.noSellAtLoss and "ANTI-MINUS: HOLD" or fwd, dcaHint)
 						end
 					end
 
 					if shouldSell then
 						F.executeSellUnit(id, qty, true, sellWhy, true)
 						task.wait(0.35)
-					elseif st.useDca and not ST.dcaDoneById[id] and pnlPct <= -4.5 and fwd == "NAIK" and qI and qI.zScore <= -1.1 then
-						local kpiNow = F.computeKPIs()
-						local dcaRp = F.calcOrderRp(kpiNow, 25, true)
-						if dcaRp >= 1000 then
-							F.executeBuy(id, dcaRp, "Beli tambahan saat diskon dalam", true)
-							task.wait(0.35)
-						end
 					end
 				end
 			end
 		end
 
-		-- 2. AUTO-TOPUP JIKA AKTIF & SALDO MENIPIS (AKUN ASLI)
+		-- AUTO-TOPUP JIKA AKTIF & SALDO MENIPIS (AKUN ASLI)
+		acc = F.getActiveAccount()
 		local kpi = F.computeKPIs()
 		if C.autoTopUp and not C.paperTrade and kpi.saldo < 2000 then
 			local dompet = F.getWalletUang()
 			local isiRp = math.min(math.floor(C.autoTopUpAmountRp), math.floor(dompet))
 			if isiRp >= 1000 then
 				if F.executeWallet("isi", isiRp) then
-					F.refreshAkun(); acc = F.getActiveAccount(); kpi = F.computeKPIs()
+					F.refreshAkun(true); acc = F.getActiveAccount(); kpi = F.computeKPIs()
 				end
 			end
 		end
 
-		-- 3. AGENTIC AUTO BUY (OTOMATIS PILIH 25% / 50% / 75% / 100% ALL-IN ATAU MANUAL %)
-		local kandidat = F.getBestBuyCandidates(acc, st)
-		if C.brainMode == "ai" and F.trim(C.apiKey) ~= "" then
-			for i = 1, math.min(2, #kandidat) do
-				local cid = kandidat[i].id
-				local old = ST.aiVerdictById[cid]
-				if not old or old.jam ~= ST.currentJam then
-					F.fetchAiSync(cid)
+		-- Cek peluang Smart Average-Down ekstrem (>= 35% anjlok dari modal rata-rata, misal SNDL 340 -> 150!)
+		local avgDownList = F.evaluateAverageDown(acc)
+		if #avgDownList > 0 and avgDownList[1].dropPct >= 35 and kpi.saldo >= 1000 then
+			local topD = avgDownList[1]
+			F.triggerBgAiValidation(topD.id, "AvgDown")
+			local rp = F.calcOrderRp(kpi, topD.pct, topD.pct >= 75)
+			if rp >= 1000 then
+				local why = ("Serok Anjlok Ekstrem -%.0f%% dr Modal Avg %s -> %s (%d%%)"):format(topD.dropPct, F.formatRp(topD.avgModal), F.formatRp(topD.curPrice), topD.pct)
+				ST.agentThought = ("SEROK BESAR %s: Avg %s -> %s (-%.0f%%) pasang %d%%!"):format(topD.id, F.formatRp(topD.avgModal), F.formatRp(topD.curPrice), topD.dropPct, topD.pct)
+				if F.executeBuy(topD.id, rp, why, true) then
+					ST.lastDcaTick[topD.id] = ST.currentJam
+					ST.lastDcaPrice[topD.id] = topD.curPrice
+					acc = F.getActiveAccount(); kpi = F.computeKPIs()
 					task.wait(0.35)
 				end
 			end
 		end
 
-		-- Agentic Rebalance: jika ada Jackpot 5/5 tapi slot penuh atau kas tipis, lepas 1 posisi datar (WAJIB > Rp0 jika Anti-Minus ON!)
+		-- TAHAP 2 (PRIORITAS UTAMA): BOTTOM SNIPER AUTO-BUY ASET BARU (HIGH -> MEDIUM -> LOW RISK)
+		local kandidat = F.getBestBuyCandidates(acc, st)
+		if #kandidat > 0 then
+			if C.brainMode == "ai" and F.trim(C.apiKey) ~= "" then
+				for i = 1, math.min(2, #kandidat) do
+					local cid = kandidat[i].id
+					local old = ST.aiVerdictById[cid]
+					if not old or old.jam ~= ST.currentJam then F.fetchAiSync(cid); task.wait(0.3) end
+				end
+			else
+				-- Validasi AI 9Router di background (non-blocking) untuk kandidat teratas!
+				local topScore = select(1, F.scoreBuyConviction(kandidat[1], ST.aiVerdictById[kandidat[1].id]))
+				if topScore >= 3 then F.triggerBgAiValidation(kandidat[1].id, "Dasar") end
+			end
+		end
+
+		-- Agentic Rebalance: jika ada Jackpot Dasar 5/5 tapi slot penuh atau kas tipis, lepas 1 posisi datar (WAJIB > Rp0 jika Anti-Minus ON!)
 		if C.sizingMode == "agentic" and #kandidat > 0 then
 			local topPct, topScore = F.decideAgenticBuy(kandidat[1], ST.aiVerdictById[kandidat[1].id])
-			if topScore >= 5 and topPct >= 75 and (kpi.posCount >= C.maxPositions or kpi.saldo < kpi.totalVal * 0.2) then
-				for oid, oqty in pairs(acc.aset or {}) do
-					if type(oqty) == "number" and oqty > 0 then
+			if topScore >= 5 and topPct >= 75 and (kpi.posCount >= C.maxPositions or kpi.saldo < 2000) then
+				for oid, oqtyRaw in pairs(acc.aset or {}) do
+					local oqty = tonumber(oqtyRaw) or 0
+					if oqty > 0 then
 						local _, osp = F.getBuySellPrice(oid)
-						local omod = (acc.modal and acc.modal[oid]) or 0
+						local omod = (acc.modal and tonumber(acc.modal[oid])) or 0
 						local onet = oqty * (osp or 0) * (1 - fee)
 						local opnlRp = onet - omod
 						local opnl = omod > 0 and ((onet / omod - 1) * 100) or 0
@@ -1560,7 +1808,7 @@ function F.runAutoTrade(isManualTrigger)
 							ST.agentThought = ("Rebalance: lepas %s (+%s) demi Jackpot %s 5/5!"):format(oid, F.formatRp(opnlRp), kandidat[1].id)
 							F.executeSellUnit(oid, oqty, true, "Agentic Rebalance -> Jackpot " .. kandidat[1].id, true)
 							task.wait(0.35)
-							kpi = F.computeKPIs()
+							acc = F.getActiveAccount(); kpi = F.computeKPIs()
 							break
 						end
 					end
@@ -1568,45 +1816,81 @@ function F.runAutoTrade(isManualTrigger)
 			end
 		end
 
-		if kpi.posCount >= C.maxPositions then return end
-
 		local beliBaru = 0
-		for _, qI in ipairs(kandidat) do
-			if kpi.posCount >= C.maxPositions or beliBaru >= 2 then break end
-			local aiV = ST.aiVerdictById[qI.id]
-			local bolehBeli = false
+		if kpi.posCount >= C.maxPositions then
+			ST.agentThought = ("Slot penuh (%d/%d) — kawal profit unlimited & pantau drop!"):format(kpi.posCount, C.maxPositions)
+		elseif kpi.saldo < 1000 then
+			ST.agentThought = ("Tunai FLOP %s (< Rp1.000) — tunggu panen/Top Up."):format(F.formatRp(kpi.saldo))
+		else
+			for _, qI in ipairs(kandidat) do
+				if kpi.posCount >= C.maxPositions or beliBaru >= 2 then break end
+				local aiV = ST.aiVerdictById[qI.id]
+				local bolehBeli = false
 
-			if C.brainMode == "ai" and F.trim(C.apiKey) ~= "" then
-				if aiV and aiV.jam == ST.currentJam and aiV.action == "BUY" and aiV.confidence >= st.minConf then
-					bolehBeli = true
-				end
-			else
-				if qI.confidence >= st.minConf or qI.zScore <= (st.maxZ - 0.3) or qI.diskonPct >= 5.0 then
-					bolehBeli = true
-				end
-			end
-
-			if bolehBeli then
-				local pct, score, alasan = F.decideAgenticBuy(qI, aiV)
-				local rp = F.calcOrderRp(kpi, pct, pct >= 75)
-				if rp >= 1000 then
-					ST.agentThought = ("%s valid %d/5 -> pasang %d%% (%s)"):format(qI.id, score, pct, F.formatRp(rp))
-					if F.executeBuy(qI.id, rp, alasan, false) then
-						beliBaru += 1
-						if pct >= 75 and C.webhookOnTrade then
-							local head = pct >= 100 and ("JACKPOT ALL-IN 100%: " .. qI.id) or ("HIGH-CONVICTION " .. pct .. "%: " .. qI.id)
-							task.spawn(F.sendDiscord, head, alasan, 16766720, {
-								{ name = "Modal Masuk", value = F.formatRp(rp) .. " (" .. pct .. "%)", inline = true },
-								{ name = "Skor Valid", value = score .. "/5", inline = true },
-								{ name = "Diskon Normal", value = string.format("%.1f%%", math.max(0, qI.diskonPct)), inline = true },
-							})
-						end
-						kpi = F.computeKPIs()
-						if pct >= 100 then break end
-						task.wait(0.35)
+				if C.brainMode == "ai" and F.trim(C.apiKey) ~= "" then
+					if aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2 and (aiV.action == "BUY" or aiV.isBottom or aiV.forecast5m == "MEROKET") and aiV.confidence >= st.minConf then
+						bolehBeli = true
 					end
 				else
-					break
+					local isBrk = F.isBreakoutValid(qI)
+					if qI.isBottomRebound or qI.confidence >= st.minConf or qI.zScore <= (st.maxZ - 0.25) or qI.diskonPct >= 4.0 or isBrk then
+						bolehBeli = true
+					end
+				end
+
+				if bolehBeli then
+					local pct, score, alasan = F.decideAgenticBuy(qI, aiV)
+					if pct > 0 then
+						local rp = F.calcOrderRp(kpi, pct, pct >= 75)
+						if rp >= 1000 then
+							local rTag = qI.sifat == "liar" and "HIGH" or (qI.sifat == "sedang" and "MED" or "LOW")
+							ST.agentThought = ("BELI BARU %s [%s] %s (+5m %+.1f%%) -> %d%% (%s)"):format(qI.id, rTag, qI.forecastTag or "", qI.forecast5m or 0, pct, F.formatRp(rp))
+							if F.executeBuy(qI.id, rp, alasan, false) then
+								beliBaru += 1
+								if pct >= 75 and C.webhookOnTrade then
+									local head = pct >= 100 and ("JACKPOT ALL-IN 100%: " .. qI.id) or ("HIGH-CONVICTION " .. pct .. "%: " .. qI.id)
+									task.spawn(F.sendDiscord, head, alasan, 16766720, {
+										{ name = "Modal Masuk", value = F.formatRp(rp) .. " (" .. pct .. "%)", inline = true },
+										{ name = "Prediksi +5m/+10m", value = ("%+.1f%% / %+.1f%%"):format(qI.forecast5m or 0, qI.forecast10m or 0), inline = true },
+										{ name = "Risiko / Skor", value = rTag .. " • " .. score .. "/5", inline = true },
+									})
+								end
+								acc = F.getActiveAccount(); kpi = F.computeKPIs()
+								if pct >= 100 then break end
+								task.wait(0.35)
+							end
+						else
+							break
+						end
+					else
+						F.pushLog("AI BG tunda beli " .. qI.id .. " (masih rawan DROP)")
+					end
+				end
+			end
+			if beliBaru == 0 then
+				ST.agentThought = #kandidat > 0
+					and ("Intai %d aset baru (teratas %s %s, +5m %+.1f%%)..."):format(#kandidat, kandidat[1].id, kandidat[1].forecastTag or "", kandidat[1].forecast5m or 0)
+					or "Menunggu titik terendah / sinyal meroket valid (anti pisau jatuh)..."
+			end
+		end
+
+		-- TAHAP 3: SMART AVERAGE-DOWN MODAL RATA-RATA (cth SNDL avg 340 -> 150 serok 50%/75%/100%!)
+		if C.allowDca and kpi.saldo >= 1000 then
+			avgDownList = F.evaluateAverageDown(acc)
+			if #avgDownList > 0 then
+				local topD = avgDownList[1]
+				-- Jika Tahap 2 tidak beli aset baru, ATAU anjlok sangat dalam (>= 25% dari avg modal), langsung serok!
+				if beliBaru == 0 or topD.dropPct >= 25 then
+					F.triggerBgAiValidation(topD.id, "AvgDown")
+					local rp = F.calcOrderRp(kpi, topD.pct, topD.pct >= 75)
+					if rp >= 1000 then
+						local why = ("Smart Avg-Down -%.0f%% dr Modal %s -> %s (%d%%)"):format(topD.dropPct, F.formatRp(topD.avgModal), F.formatRp(topD.curPrice), topD.pct)
+						ST.agentThought = ("SEROK AVG-DOWN %s (-%.0f%% dr %s) -> %d%% (%s)"):format(topD.id, topD.dropPct, F.formatRp(topD.avgModal), topD.pct, F.formatRp(rp))
+						if F.executeBuy(topD.id, rp, why, true) then
+							ST.lastDcaTick[topD.id] = ST.currentJam
+							ST.lastDcaPrice[topD.id] = topD.curPrice
+						end
+					end
 				end
 			end
 		end
@@ -1770,19 +2054,25 @@ function F.buildMarketPage(pMarket)
 			Size = UDim2.new(1 / 6, -3, 1, 0), BackgroundColor3 = T.Card, BackgroundTransparency = 0.25,
 			BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 8, TextColor3 = T.Text, Text = fn, Parent = filterRow,
 		}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
-		fb.MouseButton1Click:Connect(function() ST.activeFilter = fn; F.refreshAllUI() end)
+		fb.MouseButton1Click:Connect(function()
+			ST.activeFilter = fn
+			if fn == "Punyaku" and not C.paperTrade and ST.akunData == nil then
+				task.spawn(function() F.refreshAkun(false); if ST.alive then F.refreshAllUI(false) end end)
+			end
+			F.refreshAllUI(false)
+		end)
 		UI.filterBtns[fn] = fb
 	end
 
 	local sortRow = New("Frame", { Position = UDim2.fromOffset(0, 26), Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Parent = leftCol })
 	New("TextLabel", { Size = UDim2.fromOffset(44, 20), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "URUT:", Parent = sortRow })
-	for idx, sn in ipairs({ "Peluang", "Diskon", "12 Jam", "Punyaku" }) do
+	for idx, sn in ipairs({ "Peluang", "Diskon", "12 Jam", "Nilai" }) do
 		local sb = New("TextButton", {
 			Position = UDim2.fromOffset(44 + (idx - 1) * 60, 0), Size = UDim2.fromOffset(56, 19),
 			BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.3, BorderSizePixel = 0,
 			Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Text, Text = sn, Parent = sortRow,
 		}, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
-		sb.MouseButton1Click:Connect(function() ST.activeSort = sn; F.refreshAllUI() end)
+		sb.MouseButton1Click:Connect(function() ST.activeSort = sn; F.refreshAllUI(false) end)
 		UI.sortBtns[sn] = sb
 	end
 
@@ -1978,7 +2268,8 @@ function F.buildAutoPage(pAuto)
 				tb.Text = F.formatRpBox(C[key])
 				F.saveConfig()
 				if UI.subTitleLbl and UI.subTitleLbl.Parent then
-					UI.subTitleLbl.Text = ("Refresh %02dd • Bot: %s • Target: %s-%s"):format(F.getSisaDetik(), C.autoTrade and "AKTIF" or "MATI", F.formatRpBox(C.minProfitRp), F.formatRpBox(C.maxProfitRp))
+					local maxTxt = (C.maxProfitRp or 0) > 0 and F.formatRpBox(C.maxProfitRp) or "UNL"
+					UI.subTitleLbl.Text = ("Refresh %02dd • Bot: %s • Target: %s-%s"):format(F.getSisaDetik(), C.autoTrade and "AKTIF" or "MATI", F.formatRpBox(C.minProfitRp), maxTxt)
 				end
 				F.pushLog(label .. " -> " .. (C[key] > 0 and F.formatRp(C[key]) or "Pakai %"))
 			else
@@ -2005,11 +2296,12 @@ function F.buildAutoPage(pAuto)
 	end
 
 	addRpBox("Mulai Cek Smart Hold/Drop (cth 500M)", "minProfitRp")
-	addRpBox("Target Panen Penuh (cth 1T)", "maxProfitRp")
+	addRpBox("Target Max (0=Tanpa Batas/Unlimited)", "maxProfitRp")
 	addNum("Modal Manual Custom (% Saldo, maks 100)", "orderPct", 5, 100)
 	addNum("Target Untung % (jika Min Rp = 0)", "takeProfitPct", 2, 200)
 	addNum("Batas Rugi / Stop Loss (%)", "stopLossPct", 2, 60)
 	addNum("Maksimal Aset Dipegang Sekaligus", "maxPositions", 1, 10)
+	addSwitch("SEROK ANJLOK MODAL RATA2 (AVG-DOWN)", "Beli % besar saat aset milikmu turun >=15% dr modal avg", "allowDca", T.Purple)
 	addSwitch("AUTO-ROTASI ASET MACET (>15 mnt)", "Jual aset datar & pindah ke aset diskon", "autoRotateStale", T.Cyan)
 	addSwitch("AUTO-TOPUP DARI DOMPET", "Isi saldo FLOP otomatis jika habis", "autoTopUp", T.Cyan)
 	addRpBox("Nominal sekali Auto-TopUp (cth 500M)", "autoTopUpAmountRp")
@@ -2231,10 +2523,15 @@ function F.drawChart(id, hist)
 	local modal = (acc and acc.modal and acc.modal[id]) or 0
 	local avgM  = owned > 0 and (modal / owned) or nil
 
+	local info  = ST.analysisById[id]
 	local minV, maxV = math.huge, -math.huge
 	for _, v in ipairs(hist) do if v < minV then minV = v end; if v > maxV then maxV = v end end
 	if meta.dasar then minV = math.min(minV, meta.dasar); maxV = math.max(maxV, meta.dasar) end
 	if avgM then minV = math.min(minV, avgM); maxV = math.max(maxV, avgM) end
+	if info and info.projPrice10m then
+		minV = math.min(minV, info.projPrice5m or info.projPrice10m, info.projPrice10m)
+		maxV = math.max(maxV, info.projPrice5m or info.projPrice10m, info.projPrice10m)
+	end
 
 	local span = math.max(maxV - minV, maxV * 0.002, 1e-6)
 	local lo, hi = minV - span * 0.1, maxV + span * 0.1
@@ -2250,11 +2547,13 @@ function F.drawChart(id, hist)
 		New("Frame", { BorderSizePixel = 0, BackgroundColor3 = T.Amber, BackgroundTransparency = 0.35, Position = UDim2.fromOffset(0, yOf(avgM)), Size = UDim2.new(1, 0, 0, 1), Parent = UI.chartCanvas })
 	end
 
+	-- 84% kiri = grafik historis 12 jam; 16% kanan = proyeksi arah +5m & +10m ke depan!
+	local histW = w * 0.84
 	local lineCol = hist[#hist] >= hist[1] and T.Green or T.Red
 	local n = #hist
 	for i = 2, n do
-		local x1, y1 = (i - 2) / (n - 1) * w, yOf(hist[i - 1])
-		local x2, y2 = (i - 1) / (n - 1) * w, yOf(hist[i])
+		local x1, y1 = (i - 2) / (n - 1) * histW, yOf(hist[i - 1])
+		local x2, y2 = (i - 1) / (n - 1) * histW, yOf(hist[i])
 		local dx, dy = x2 - x1, y2 - y1
 		New("Frame", {
 			BorderSizePixel = 0, BackgroundColor3 = lineCol, AnchorPoint = Vector2.new(0.5, 0.5),
@@ -2263,9 +2562,29 @@ function F.drawChart(id, hist)
 			Rotation = math.deg(math.atan2(dy, dx)), Parent = UI.chartCanvas,
 		})
 	end
-	New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(w, yOf(hist[n])), Size = UDim2.fromOffset(7, 7), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Parent = UI.chartCanvas }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+	local curY = yOf(hist[n])
+	New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(histW, curY), Size = UDim2.fromOffset(7, 7), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Parent = UI.chartCanvas }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+
+	if info and info.projPrice5m and info.projPrice10m then
+		local pCol = (info.forecast10m or 0) >= 0 and T.Purple or T.Amber
+		local pts = { { histW, curY }, { w * 0.92, yOf(info.projPrice5m) }, { w, yOf(info.projPrice10m) } }
+		for k = 2, 3 do
+			local x1, y1 = pts[k - 1][1], pts[k - 1][2]
+			local x2, y2 = pts[k][1], pts[k][2]
+			local dx, dy = x2 - x1, y2 - y1
+			New("Frame", {
+				BorderSizePixel = 0, BackgroundColor3 = pCol, BackgroundTransparency = 0.2, AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromOffset((x1 + x2) / 2, (y1 + y2) / 2),
+				Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy) + 1, 2),
+				Rotation = math.deg(math.atan2(dy, dx)), Parent = UI.chartCanvas,
+			})
+		end
+		New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(w, pts[3][2]), Size = UDim2.fromOffset(6, 6), BackgroundColor3 = pCol, BorderSizePixel = 0, Parent = UI.chartCanvas }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+	end
+
 	UI.chartHiLbl.Text = "Tertinggi: " .. F.formatRp(maxV) .. " | Normal: " .. F.formatRp(meta.dasar or 0)
-	UI.chartLoLbl.Text = "Terendah: " .. F.formatRp(minV) .. " • Grafik 12 jam terakhir"
+	local fcTxt = info and (" • Prediksi +5m: %+.1f%% | +10m: %+.1f%%"):format(info.forecast5m or 0, info.forecast10m or 0) or ""
+	UI.chartLoLbl.Text = "Terendah: " .. F.formatRp(minV) .. fcTxt
 end
 
 function F.refreshDetail()
@@ -2274,20 +2593,21 @@ function F.refreshDetail()
 	UI.detTitle.Text = ("%s — %s (%s)"):format(info.id, info.nama, info.jenis)
 	UI.detPrice.Text = ("%s  |  12 Jam: %+.1f%%  |  %s"):format(F.formatRp(info.price), info.chg12h, info.diskonPct >= 1 and ("Diskon " .. string.format("%.1f%%", info.diskonPct)) or ("Di atas normal +" .. string.format("%.1f%%", math.abs(info.diskonPct))))
 	UI.detPrice.TextColor3 = info.chg12h >= 0 and T.Green or T.Red
-	UI.detRiskPill.Text = info.sifat == "liar" and "GERAK CEPAT" or (info.sifat == "sedang" and "SEDANG" or "STABIL")
+	UI.detRiskPill.Text = info.sifat == "liar" and "HIGH RISK" or (info.sifat == "sedang" and "MEDIUM RISK" or "LOW RISK")
 	UI.detRiskPill.TextColor3 = info.sifat == "liar" and T.Red or (info.sifat == "sedang" and T.Amber or T.Green)
 
 	F.drawChart(ST.selectedAsset, ST.hargaMap[ST.selectedAsset])
 
 	local acc = F.getActiveAccount()
-	local owned = (acc and acc.aset and acc.aset[ST.selectedAsset]) or 0
+	local owned = (acc and acc.aset and tonumber(acc.aset[ST.selectedAsset])) or 0
 	if owned > 0 then
 		local _, sellP = F.getBuySellPrice(ST.selectedAsset)
 		local val = owned * (sellP or 0)
-		local modal = (acc and acc.modal and acc.modal[ST.selectedAsset]) or val
+		local modal = (acc and acc.modal and tonumber(acc.modal[ST.selectedAsset])) or val
+		local avgM = modal / owned
 		local pnl = val - modal
 		local pct = modal > 0 and (pnl / modal * 100) or 0
-		UI.posLbl.Text = ("Punya kamu: %s %s  |  Nilai: %s  |  %s (%+.1f%%)"):format(F.formatQty(owned), ST.selectedAsset, F.maskOr(F.formatRp(val)), pnl >= 0 and ("Untung +" .. F.maskOr(F.formatRp(pnl))) or ("Rugi " .. F.maskOr(F.formatRp(pnl))), pct)
+		UI.posLbl.Text = ("Punya: %s %s (Avg %s) | Nilai: %s | %s (%+.1f%%)"):format(F.formatQty(owned), ST.selectedAsset, F.formatRp(avgM), F.maskOr(F.formatRp(val)), pnl >= 0 and ("+" .. F.maskOr(F.formatRp(pnl))) or F.maskOr(F.formatRp(pnl)), pct)
 		UI.posLbl.TextColor3 = pnl >= 0 and T.Green or T.Red
 	else
 		UI.posLbl.Text = "Belum punya " .. ST.selectedAsset .. " • Saldo siap beli: " .. F.maskOr(F.formatRp(acc and acc.saldo or 0))
@@ -2295,18 +2615,18 @@ function F.refreshDetail()
 	end
 
 	local fwd, fwdConf = F.predictForward(ST.selectedAsset)
-	local labelAct = fwd == "NAIK" and "COCOK BELI / TAHAN" or (fwd == "DROP" and "RAWAN DROP / JUAL" or "TAHAN DULU (HOLD)")
-	UI.rekomBadge.Text = ("PREDIKSI KE DEPAN: %s (%d%%)"):format(labelAct, fwdConf)
-	UI.rekomBadge.TextColor3 = fwd == "NAIK" and T.Green or (fwd == "DROP" and T.Red or T.Amber)
+	local tag = info.forecastTag or (fwd == "NAIK" and "NAIK" or (fwd == "DROP" and "DROP" or "DATAR"))
+	UI.rekomBadge.Text = ("%s (%d%%) • +5m: %+.1f%% | +10m: %+.1f%%"):format(tag, fwdConf, info.forecast5m or 0, info.forecast10m or 0)
+	UI.rekomBadge.TextColor3 = (fwd == "NAIK" or info.isBottomRebound) and T.Green or ((fwd == "DROP" or info.isFallingKnife) and T.Red or T.Amber)
 	UI.humanInfoLbl.Text = info.humanReason
 
 	local aiV = ST.aiVerdictById[ST.selectedAsset]
 	if aiV then
-		local aiLbl = aiV.action == "BUY" and "BELI/NAIK" or (aiV.action == "SELL" and "JUAL/DROP" or "TAHAN")
+		local aiLbl = (aiV.forecast5m or aiV.action) .. (aiV.isBottom and " [DASAR]" or "")
 		UI.aiVerdictLbl.Text = ("AI 9Router (%s): %s (%d%%) — %s"):format(aiV.model or "AI", aiLbl, aiV.confidence, aiV.reason)
-		UI.aiVerdictLbl.TextColor3 = aiV.action == "BUY" and T.Green or (aiV.action == "SELL" and T.Red or T.Cyan)
+		UI.aiVerdictLbl.TextColor3 = (aiV.action == "BUY" or aiV.isBottom) and T.Green or (aiV.action == "SELL" and T.Red or T.Cyan)
 	else
-		UI.aiVerdictLbl.Text = F.trim(C.apiKey) ~= "" and "AI 9Router siap — klik 'Tanya AI' untuk cek aset ini." or "AI 9Router: API Key belum diisi (isi di tab Pengaturan)."
+		UI.aiVerdictLbl.Text = F.trim(C.apiKey) ~= "" and "AI 9Router siap (auto-validasi BG aktif) — atau klik 'Tanya AI'." or "AI 9Router: API Key belum diisi (isi di tab Pengaturan)."
 		UI.aiVerdictLbl.TextColor3 = T.Muted
 	end
 	F.updateOrderPreview()
@@ -2317,12 +2637,13 @@ function F.refreshWalletAndHistory(kpi)
 	local acc = F.getActiveAccount()
 	local count = 0
 	if acc and type(acc.aset) == "table" then
-		for id, qty in pairs(acc.aset) do
-			if type(qty) == "number" and qty > 0 then
+		for id, qtyRaw in pairs(acc.aset) do
+			local qty = tonumber(qtyRaw) or 0
+			if qty > 0 then
 				count += 1
 				local _, sp = F.getBuySellPrice(id)
 				local val = qty * (sp or 0)
-				local modal = (acc.modal and acc.modal[id]) or val
+				local modal = (acc.modal and tonumber(acc.modal[id])) or val
 				local pnl = val - modal
 				local pct = modal > 0 and (pnl / modal * 100) or 0
 				local row = New("Frame", { LayoutOrder = count, Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.42, BorderSizePixel = 0, Parent = UI.holdingsScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
@@ -2365,15 +2686,15 @@ function F.refreshWalletAndHistory(kpi)
 
 	for _, ch in ipairs(UI.beritaScroll:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
 	if #ST.beritaList == 0 then
-		New("TextLabel", { Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = T.Muted, Text = "Belum ada berita pasar.", Parent = UI.beritaScroll })
+		New("TextLabel", { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextColor3 = T.Muted, Text = "Belum ada berita dari server saat ini (auto-muncul saat berita keluar).", Parent = UI.beritaScroll })
 	else
 		for i = 1, math.min(12, #ST.beritaList) do
 			local b = ST.beritaList[i]
 			local up = (b.a or 0) > 0
-			local alasan = ST.BeritaData and ST.BeritaData.alasan and ST.BeritaData.alasan(b) or ""
+			local alasan = F.getBeritaAlasan(b)
 			local btn = New("TextButton", { LayoutOrder = i, Size = UDim2.new(1, 0, 0, 24), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.5, BorderSizePixel = 0, Text = "", Parent = UI.beritaScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
 			New("TextLabel", { Position = UDim2.fromOffset(6, 0), Size = UDim2.new(1, -12, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = up and T.Green or T.Red, Text = ("%s %s%.1f%% — %s"):format(tostring(b.id), up and "+" or "-", math.abs(b.p or 0), alasan), TextTruncate = Enum.TextTruncate.AtEnd, Parent = btn })
-			btn.MouseButton1Click:Connect(function() ST.selectedAsset = b.id; F.switchPage("market"); F.refreshAllUI() end)
+			btn.MouseButton1Click:Connect(function() ST.selectedAsset = b.id; F.switchPage("market"); F.refreshAllUI(false) end)
 		end
 	end
 
@@ -2413,42 +2734,74 @@ function F.renderMarketTab(acc)
 	-- Jika FlopHarga belum sempat terbaca, tampilkan seluruh katalog aset fallback agar daftar tidak kosong
 	local sourceList = #activeList > 0 and activeList or ST.ASET_LIST
 	local list = {}
-	for _, a in ipairs(sourceList) do
-		local owned = (acc and acc.aset and tonumber(acc.aset[a.id])) or 0
-		if ST.activeFilter == "Semua" or (ST.activeFilter == "Punyaku" and owned > 0) or a.jenis == ST.activeFilter then
-			table.insert(list, a)
+	if ST.activeFilter == "Punyaku" then
+		-- Subtab Punyaku AKURAT 100%: HANYA tampilkan aset dari acc.aset yang benar-benar dibeli (qty > 0)!
+		local seen = {}
+		if acc and type(acc.aset) == "table" then
+			for id, qtyRaw in pairs(acc.aset) do
+				local qty = tonumber(qtyRaw) or 0
+				if qty > 0 and not seen[id] then
+					seen[id] = true
+					table.insert(list, ST.ASET_BY_ID[id] or { id = id, nama = id, jenis = "Aset", dasar = 0, sifat = "sedang" })
+				end
+			end
+		end
+	else
+		for _, a in ipairs(sourceList) do
+			if ST.activeFilter == "Semua" or a.jenis == ST.activeFilter then
+				table.insert(list, a)
+			end
 		end
 	end
 	table.sort(list, function(a, b)
 		local ia, ib = ST.analysisById[a.id], ST.analysisById[b.id]
 		if ST.activeSort == "Diskon" then return safeNum(ia and ia.diskonPct, -999) > safeNum(ib and ib.diskonPct, -999)
 		elseif ST.activeSort == "12 Jam" then return safeNum(ia and ia.chg12h, -999) > safeNum(ib and ib.chg12h, -999)
-		elseif ST.activeSort == "Punyaku" then
+		elseif ST.activeSort == "Nilai" or ST.activeFilter == "Punyaku" then
 			local qa = (acc and acc.aset and tonumber(acc.aset[a.id])) or 0
 			local qb = (acc and acc.aset and tonumber(acc.aset[b.id])) or 0
-			return (qa * safeNum(ia and ia.price, 0)) > (qb * safeNum(ib and ib.price, 0))
+			local pa = safeNum(ia and ia.price, F.getAssetPrice(a.id) or a.dasar or 0)
+			local pb = safeNum(ib and ib.price, F.getAssetPrice(b.id) or b.dasar or 0)
+			if (qa * pa) ~= (qb * pb) then return (qa * pa) > (qb * pb) end
 		end
 		return safeNum(ia and ia.score, 0) > safeNum(ib and ib.score, 0)
 	end)
 
 	if #list == 0 then
-		New("TextLabel", { Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = T.Muted, Text = ST.activeFilter == "Punyaku" and "Belum punya aset di filter ini." or "Menunggu data harga pasar...", Parent = UI.assetScroll })
+		local emptyTxt = ST.activeFilter == "Punyaku"
+			and (acc == nil and "Sedang menyinkronkan akun FLOP... (atau klik REFRESH)" or "Belum ada aset yang dibeli di akun FLOP.")
+			or "Menunggu data harga pasar..."
+		New("TextLabel", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextColor3 = T.Muted, Text = emptyTxt, Parent = UI.assetScroll })
 	end
 
 	for idx, a in ipairs(list) do
 		local info = ST.analysisById[a.id]
 		local isSel = (a.id == ST.selectedAsset)
+		local owned = (acc and acc.aset and tonumber(acc.aset[a.id])) or 0
 		local row = New("TextButton", {
 			LayoutOrder = idx, Size = UDim2.new(1, 0, 0, 38),
 			BackgroundColor3 = isSel and Color3.fromRGB(40, 56, 98) or T.CardSoft,
 			BackgroundTransparency = isSel and 0.12 or 0.45, BorderSizePixel = 0, Text = "", Parent = UI.assetScroll,
-		}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIStroke", { Thickness = 1, Color = isSel and T.Lime or T.Stroke, Transparency = isSel and 0.2 or 0.82 }) })
+		}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIStroke", { Thickness = 1, Color = isSel and T.Lime or (owned > 0 and T.Cyan or T.Stroke), Transparency = isSel and 0.2 or (owned > 0 and 0.55 or 0.82) }) })
 		New("Frame", { Position = UDim2.fromOffset(6, 14), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = ASSET_COLORS[a.id] or T.Lime, BorderSizePixel = 0, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 		local showPrice = (info and info.price) or F.getAssetPrice(a.id) or a.dasar or 0
-		New("TextLabel", { Position = UDim2.fromOffset(20, 3), Size = UDim2.new(0.55, -16, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = a.id .. "  " .. F.formatRp(showPrice), TextTruncate = Enum.TextTruncate.AtEnd, Parent = row })
-		local c12 = info and info.chg12h or 0
-		local disk = info and info.diskonPct or 0
-		New("TextLabel", { Position = UDim2.fromOffset(20, 20), Size = UDim2.new(0.66, -16, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = c12 >= 0 and T.Green or T.Red, Text = ("12J: %+.1f%% • %s"):format(c12, disk >= 1 and ("Diskon " .. string.format("%.0f%%", disk)) or "Normal"), Parent = row })
+		local titleTxt = owned > 0 and (a.id .. " [MILIKMU]  " .. F.formatRp(showPrice)) or (a.id .. "  " .. F.formatRp(showPrice))
+		New("TextLabel", { Position = UDim2.fromOffset(20, 3), Size = UDim2.new(0.64, -16, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = owned > 0 and T.Lime or T.Text, Text = titleTxt, TextTruncate = Enum.TextTruncate.AtEnd, Parent = row })
+		local subTxt, subCol
+		if owned > 0 then
+			local _, sp = F.getBuySellPrice(a.id)
+			local val = owned * (sp or showPrice)
+			local modal = (acc and acc.modal and tonumber(acc.modal[a.id])) or val
+			local pnl = val - modal
+			subTxt = ("Nilai %s (%s%s)"):format(F.maskOr(F.formatRp(val)), pnl >= 0 and "+" or "", F.maskOr(F.formatRp(pnl)))
+			subCol = pnl >= 0 and T.Green or T.Red
+		else
+			local c12 = info and info.chg12h or 0
+			local disk = info and info.diskonPct or 0
+			subTxt = ("12J: %+.1f%% • %s"):format(c12, disk >= 1 and ("Diskon " .. string.format("%.0f%%", disk)) or (F.isBreakoutValid(info) and "Breakout!" or "Normal"))
+			subCol = c12 >= 0 and T.Green or T.Red
+		end
+		New("TextLabel", { Position = UDim2.fromOffset(20, 20), Size = UDim2.new(0.66, -16, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = subCol, Text = subTxt, TextTruncate = Enum.TextTruncate.AtEnd, Parent = row })
 		local fwd = F.predictForward(a.id)
 		local sigTxt = fwd == "NAIK" and "NAIK" or (fwd == "DROP" and "DROP" or "HOLD")
 		New("TextLabel", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(56, 20), BackgroundColor3 = fwd == "NAIK" and T.Green or (fwd == "DROP" and T.Red or T.Amber), BackgroundTransparency = 0.15, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = ("%s %d%%"):format(sigTxt, info and info.confidence or 50), Parent = row }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
@@ -2799,9 +3152,9 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] Smart Sultan v4.8 (Realtime Sync + Full Audit Fixed) loaded!")
-F.pushLog("Terminal v4.8 aktif — memuat pasar & sinkron akun FLOP...")
-F.notify("FLOP Smart Auto-Trade", "v4.8 Aktif! Realtime sync HP FLOP + Pasar & Analisa siap.", 4)
+print("[FlopAI] Bottom Sniper Agentic v5.1 (Unlimited Ride + Avg-Down + +5m/+10m + BG AI) loaded!")
+F.pushLog("Terminal v5.1 aktif — Bottom Sniper + Unlimited Profit + BG AI siap...")
+F.notify("FLOP Agentic v5.1", "Aktif! Bottom Sniper + Unlimited Ride + Serok Avg-Down + Prediksi +5m/+10m.", 4)
 
 -- Timer 60d berbasis RunService.Heartbeat (anti-beku, 0 Tween, 0.5d throttle, otomatis putus saat close)
 do
@@ -2820,7 +3173,8 @@ do
 				UI.tickBarFill.Size = UDim2.fromScale(ratio, 1)
 			end
 			if UI.subTitleLbl and UI.subTitleLbl.Parent then
-				UI.subTitleLbl.Text = ("Refresh %02dd • Bot: %s • Target: %s-%s"):format(sisa, C.autoTrade and "AKTIF" or "MATI", F.formatRpBox(C.minProfitRp), F.formatRpBox(C.maxProfitRp))
+				local maxTxt = (C.maxProfitRp or 0) > 0 and F.formatRpBox(C.maxProfitRp) or "UNL"
+				UI.subTitleLbl.Text = ("Refresh %02dd • Bot: %s • Target: %s-%s"):format(sisa, C.autoTrade and "AKTIF" or "MATI", F.formatRpBox(C.minProfitRp), maxTxt)
 			end
 			if UI.dockLabel and UI.dockLabel.Parent then
 				UI.dockLabel.Text = ("%s • %02ds"):format(C.paperTrade and "LATIHAN" or (C.autoTrade and "SMART ON" or "FLOP"), sisa)
@@ -2902,20 +3256,63 @@ task.spawn(function()
 		end)
 	end)
 
-	-- 1. Baca snapshot pasar & isi SEMUA tab (termasuk Pasar & Analisa) seketika!
-	local okM, errM = pcall(F.onMarketTick, false)
-	if not okM then warn("[FlopAI] onMarketTick err:", errM); F.pushLog("Tick err: " .. tostring(errM)) end
-	pcall(F.refreshAllUI, true)
+	-- Listener RemoteEvent FlopBerita (berita live langsung dari server seperti HpClient/FlopApp!)
+	task.spawn(function()
+		pcall(function()
+			local bRem = ST.FlopBeritaRemote
+			if not bRem then
+				local rem = S.ReplicatedStorage:WaitForChild("Remotes", 10)
+				if rem then bRem = rem:WaitForChild("FlopBerita", 15) end
+			end
+			if bRem and bRem:IsA("RemoteEvent") and ST.alive then
+				ST.FlopBeritaRemote = bRem
+				ST.conns[#ST.conns + 1] = bRem.OnClientEvent:Connect(function(newsArr)
+					if not ST.alive or type(newsArr) ~= "table" then return end
+					pcall(function()
+						for i = #newsArr, 1, -1 do
+							local b = newsArr[i]
+							if type(b) == "table" and b.id then
+								table.insert(ST.beritaList, 1, b)
+							end
+						end
+						while #ST.beritaList > 18 do table.remove(ST.beritaList) end
+						local top = newsArr[1]
+						if top and top.id then
+							local sig = tostring(top.id) .. ":" .. tostring(top.n)
+							if sig ~= ST.lastNewsSig then
+								ST.lastNewsSig = sig
+								F.pushLog(("BERITA LIVE: %s %s%.1f%% — %s"):format(tostring(top.id), (top.a or 0) > 0 and "+" or "-", math.abs(tonumber(top.p) or 0), F.getBeritaAlasan(top)))
+								task.spawn(F.handleNewsShock, top)
+							end
+						end
+						F.evaluateAll(false)
+						if ST.alive then F.refreshAllUI(false) end
+					end)
+				end)
+			end
+		end)
+	end)
 
-	-- 2. Tarik data akun asli dari Remote Flop segera (tampilkan error jelas jika gagal)
+	-- Tunggu DataSiap maksimal 2.5 detik (sesuai HpClient) agar data akun server siap ditarik seketika saat Execute!
+	if not S.LocalPlayer:GetAttribute("DataSiap") then
+		local t0 = os.clock()
+		while ST.alive and not S.LocalPlayer:GetAttribute("DataSiap") and (os.clock() - t0) < 2.5 do
+			task.wait(0.15)
+		end
+	end
+
+	-- 1. Tarik data akun asli DULU (sama seperti v4 yang works + fallback Hp:FireServer bila perlu)
 	local okA, errA = pcall(F.refreshAkun, false)
 	if not okA then warn("[FlopAI] refreshAkun err:", errA); F.pushLog("Akun err: " .. tostring(errA)) end
 
-	-- 3. Render ulang SEMUA tab setelah data akun masuk (KPI + Pasar & Analisa + Dompet & Riwayat)
+	-- 2. Baca snapshot pasar & isi SEMUA tab (KPI + Pasar & Analisa + Punyaku + Dompet & Riwayat) seketika!
+	local okM, errM = pcall(F.onMarketTick, false)
+	if not okM then warn("[FlopAI] onMarketTick err:", errM); F.pushLog("Tick err: " .. tostring(errM)) end
+
 	local okU, errU = pcall(F.refreshAllUI, true)
 	if not okU then warn("[FlopAI] refreshAllUI err:", errU); F.pushLog("UI err: " .. tostring(errU)) end
 
-	-- 4. Jika Auto-Trade sudah AKTIF dari config tersimpan, jalankan 1x setelah akun & pasar siap
+	-- 3. Jika Auto-Trade sudah AKTIF dari config tersimpan, jalankan 1x setelah akun & pasar siap
 	if C.autoTrade and ST.alive then
 		task.spawn(function()
 			local okR, errR = pcall(F.runAutoTrade, false)
