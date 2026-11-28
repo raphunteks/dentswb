@@ -1,6 +1,8 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v5.5 — MOBILE TOUCH + ZERO-BLANK SYNC)
+--  FlopTradingAI_Standalone.lua (v5.6 — PLAYERGUI ZERO-CAPABILITY + MOBILE TOUCH)
 --  Glassmorphism FLOP Trading Terminal (4 Tab Sederhana)
+--  + PlayerGui Fix v5.6: Root UI di PlayerGui (0 error "lacking capability
+--    Plugin" di callback Activated/Heartbeat/spawn) + F.isGuiAlive() aman
 --  + Mobile Touch Overhaul v5.5: Semua tombol pakai .Activated +
 --    Row Pooling Pasar & Analisa (0 kedip/batal tap) + Dompet Anti-Blank
 --    + Timeout 5d InvokeServer + Normalisasi Akun FlopApp + Isolasi Boot
@@ -32,10 +34,10 @@ local S = {
 	StarterGui        = game:GetService("StarterGui"),
 	Lighting          = game:GetService("Lighting"),
 	ReplicatedStorage = game:GetService("ReplicatedStorage"),
-	CoreGui           = game:GetService("CoreGui"),
 	TeleportService   = game:GetService("TeleportService"),
 	GuiService        = game:GetService("GuiService"),
 }
+pcall(function() S.CoreGui = game:GetService("CoreGui") end)
 S.LocalPlayer = S.Players.LocalPlayer or S.Players.PlayerAdded:Wait()
 
 local STORAGE_FOLDER = "AxaHub"
@@ -278,23 +280,27 @@ local UI = {
 
 local F = {}
 
-------------------- CLEANUP INSTANCE LAMA -------------------
+------------------- CLEANUP INSTANCE LAMA (TERISOLASI PER TARGET) -------------------
+if _G.__FlopAIStandaloneCleanup then pcall(_G.__FlopAIStandaloneCleanup) end
 pcall(function()
-	if _G.__FlopAIStandaloneCleanup then pcall(_G.__FlopAIStandaloneCleanup) end
-	local pg = S.LocalPlayer:FindFirstChild("PlayerGui")
-	for _, parent in ipairs({ pg, S.CoreGui }) do
-		if parent then
-			local old = parent:FindFirstChild("FlopAI_GlassTerminal")
-			if old then old:Destroy() end
-		end
-	end
+	local pg = S.LocalPlayer:FindFirstChildOfClass("PlayerGui") or S.LocalPlayer:FindFirstChild("PlayerGui")
+	local old = pg and pg:FindFirstChild("FlopAI_GlassTerminal")
+	if old then old:Destroy() end
+end)
+pcall(function()
+	local old = S.CoreGui and S.CoreGui:FindFirstChild("FlopAI_GlassTerminal")
+	if old then old:Destroy() end
+end)
+pcall(function()
 	if gethui then
-		local okH, h = pcall(gethui)
-		if okH and typeof(h) == "Instance" then
+		local h = gethui()
+		if typeof(h) == "Instance" then
 			local old = h:FindFirstChild("FlopAI_GlassTerminal")
 			if old then old:Destroy() end
 		end
 	end
+end)
+pcall(function()
 	local oldBlur = S.Lighting:FindFirstChild("FlopAI_GlassBlur")
 	if oldBlur then oldBlur:Destroy() end
 end)
@@ -416,16 +422,30 @@ function F.copyToClipboard(txt)
 	return ok, err
 end
 
+-- Prioritaskan PlayerGui (capability None -> 0 error "lacking capability Plugin" di semua callback/thread Mobile!)
 function F.getGuiParent()
+	local okP, pg = pcall(function()
+		return S.LocalPlayer:FindFirstChildOfClass("PlayerGui") or S.LocalPlayer:WaitForChild("PlayerGui", 10)
+	end)
+	if okP and typeof(pg) == "Instance" then return pg end
 	if gethui then
 		local ok, h = pcall(gethui)
 		if ok and typeof(h) == "Instance" then return h end
 	end
-	local okC = pcall(function()
-		local probe = Instance.new("Folder"); probe.Parent = S.CoreGui; probe:Destroy()
-	end)
-	if okC then return S.CoreGui end
+	if S.CoreGui then
+		local okC = pcall(function()
+			local probe = Instance.new("Folder"); probe.Parent = S.CoreGui; probe:Destroy()
+		end)
+		if okC then return S.CoreGui end
+	end
 	return S.LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- Helper anti-crash untuk cek status UI.gui tanpa pernah melempar error capability pada .Parent
+function F.isGuiAlive()
+	if not ST.alive or not UI.gui then return false end
+	local ok, p = pcall(function() return UI.gui.Parent end)
+	return ok and p ~= nil
 end
 
 function F.ensureFolder()
@@ -2804,7 +2824,7 @@ function F.switchPage(id)
 		b.BackgroundTransparency = on and 0.05 or 0.30
 		b.TextColor3 = on and T.Ink or T.Text
 	end
-	if UI.gui and UI.gui.Parent then
+	if F.isGuiAlive() then
 		if next(ST.hargaMap) == nil then
 			pcall(function() F.readMarketSnapshot(); F.evaluateAll(false) end)
 		end
@@ -3788,7 +3808,7 @@ function F.renderAutoTab(acc, kpi, ri)
 end
 
 function F.refreshAllUI(forceAll)
-	if not UI.gui or not UI.gui.Parent then return end
+	if not F.isGuiAlive() then return end
 	if not ST.panelVisible and not forceAll then return end -- Ringan: 0 beban render UI saat diminimize!
 	local kpi = F.computeKPIs()
 	local ri = F.computeRankInfo(kpi)
@@ -3897,8 +3917,8 @@ function F.cleanup()
 	for _, c in ipairs(ST.conns) do pcall(function() c:Disconnect() end) end
 	ST.conns = {}
 	F.saveMemory(); F.saveHermesBrain(); F.savePaper()
-	if UI.blur and UI.blur.Parent then UI.blur:Destroy() end
-	if UI.gui and UI.gui.Parent then UI.gui:Destroy() end
+	pcall(function() if UI.blur and UI.blur.Parent then UI.blur:Destroy() end end)
+	pcall(function() if UI.gui and UI.gui.Parent then UI.gui:Destroy() end end)
 	_G.__FlopAIStandaloneCleanup = nil
 end
 
@@ -4149,9 +4169,9 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] Mobile Touch + Zero-Blank Sync v5.5 (.Activated + Row Pool + Timeout 5d + Tier HIGH>MED>LOW + Hermes) loaded!")
-F.pushLog("Terminal v5.5 aktif — Mobile Touch + Zero-Blank Sync + Tier Allocator siap...")
-F.notify("FLOP Smart AI v5.5", "Aktif! Mobile Touch + Zero-Blank Dompet + Tier HIGH>MED>LOW siap.", 4)
+print("[FlopAI] PlayerGui Zero-Capability + Mobile Touch v5.6 (PlayerGui + .Activated + Row Pool + Timeout 5d + Tier HIGH>MED>LOW + Hermes) loaded!")
+F.pushLog("Terminal v5.6 aktif — PlayerGui (0 capability err) + Mobile Touch + Sync siap...")
+F.notify("FLOP Smart AI v5.6", "Aktif! PlayerGui Anti-PluginErr + Mobile Touch + Zero-Blank siap.", 4)
 
 -- Timer 60d berbasis RunService.Heartbeat (anti-beku, 0 Tween, 0.5d throttle, otomatis putus saat close)
 do
