@@ -2083,7 +2083,7 @@ function F.clampAiPrice(rawVal, refPrice, maxPct, fallbackPrice)
 end
 
 ------------------- 9ROUTER AI CLIENT v5.3 (QUANT TELEMETRY + HERMES MEMORY + HARD CONSISTENCY GATE) -------------------
-function F.query9Router(assetId)
+function F.query9Router(assetId, intentLabel)
 	local req = F.getHttpRequest()
 	if not req then return nil, "Executor tidak support request()" end
 	if F.trim(C.apiKey) == "" then return nil, "Isi API Key dulu di tab Pengaturan" end
@@ -2091,56 +2091,95 @@ function F.query9Router(assetId)
 	local hist = F.getChartHist(assetId) or ST.hargaMap[assetId] or {}
 	if not info then return nil, "Data harga belum siap" end
 
-	-- Format 16 candle terakhir sebagai Harga(%Δ) agar AI tidak salah hitung persentase mentah!
+	-- Poin 1: Helper angka murni 100% (TANPA singkatan Rp/K/Jt/M/T agar AI tidak pernah salah skala!)
+	local function rawNum(v)
+		local n = tonumber(v) or 0
+		if n ~= n then return "0" end
+		local a = math.abs(n)
+		if a >= 100 or a == 0 then return string.format("%.0f", n) end
+		return string.format("%.2f", n)
+	end
+
+	-- Format 24 candle terakhir sebagai AngkaMurni(%Δ) agar AI baca tren penuh tanpa salah hitung!
 	local candles = {}
-	local cStart = math.max(2, #hist - 15)
+	local cStart = math.max(2, #hist - 23)
 	for i = cStart, #hist do
 		local pPrev, pCur = hist[i - 1], hist[i]
 		local dPct = (pPrev and pPrev > 0) and ((pCur / pPrev - 1) * 100) or 0
-		candles[#candles + 1] = ("%s(%+.1f%%)"):format(tostring(pCur), dPct)
+		candles[#candles + 1] = ("%s(%+.1f%%)"):format(rawNum(pCur), dPct)
 	end
+
 	local acc   = F.getActiveAccount()
+	local kpi   = F.computeKPIs()
+	local fee   = F.getFeeRate()
 	local owned = (acc and acc.aset and tonumber(acc.aset[assetId])) or 0
 	local modal = (acc and acc.modal and tonumber(acc.modal[assetId])) or 0
 	local avgModal = owned > 0 and (modal / owned) or 0
-	local _, sellP = F.getBuySellPrice(assetId)
-	local curVal = owned * (sellP or info.price)
-	local pnlRp  = owned > 0 and (curVal - modal) or 0
-	local pnlPct = (owned > 0 and modal > 0) and ((curVal / modal - 1) * 100) or 0
+	local buyP, sellP = F.getBuySellPrice(assetId)
+	local netVal = owned * (sellP or info.price) * (1 - fee)
+	local pnlRp  = owned > 0 and (netVal - modal) or 0
+	local pnlPct = (owned > 0 and modal > 0) and ((netVal / modal - 1) * 100) or 0
 	local dropAvgPct = avgModal > 0 and ((1 - info.price / avgModal) * 100) or 0
+	local dasar = tonumber(info.dasar) or 0
+	local posVsNormal = avgModal <= 0 and "BELUM_PUNYA" or (dasar > 0 and avgModal > dasar * 1.03 and "DI_ATAS_NORMAL" or "DI_BAWAH_NORMAL")
+	local tierTag = F.getRiskTier(info.sifat) == 3 and "HIGH" or (F.getRiskTier(info.sifat) == 2 and "MED" or "LOW")
+	local intent = tostring(intentLabel or (owned > 0 and (pnlRp > 0 and "KawalProfit" or "CekAvgDown") or "BeliBaru"))
+
 	local vol = math.max(0.005, info.vol or 0.025)
 	local qs = info.qs or {}
 	local effVol = math.max(vol, qs.realVol or vol)
 	local newsList = F.getAllRecentNews(assetId, ST.currentJam, 3)
 	local hermesCtx = F.getHermesPromptContext(assetId, info.regime)
 
-	local sysPrompt = "Kamu Quant Analyst FLOP Roblox + Hermes Long-Learner. Aturan ANTI-HALUSINASI: (1) Analisa rezim & bukti angka DULU sebelum mengeluarkan angka Rupiah; (2) Jangan memaksa arah NAIK/DROP jika pasar RANDOM_CHOP atau sinyal lemah — isi signal_quality=NOISE_SKIP & next_60s_dir=DATAR & action=HOLD; (3) Berita FLOP bersifat reaktif (muncul SETELAH lonjakan/anjlok), bukan jaminan langsung mantul; (4) next_60s_dir WAJIB konsisten dengan price_60s dan prob_up_60s; (5) Jangan BUY saat SHOCK_DOWN / pisau jatuh. Balas HANYA JSON valid tanpa markdown dengan urutan field: {\"regime\":\"TRENDING_UP|TRENDING_DOWN|MEAN_REVERT|SHOCK_DOWN|SHOCK_UP|RANDOM_CHOP\",\"evidence\":\"2 bukti angka nyata\",\"signal_quality\":\"KUAT|SEDANG|NOISE_SKIP\",\"prob_up_60s\":0-100,\"range_60s_low\":number,\"range_60s_high\":number,\"price_60s\":number,\"price_3m\":number,\"price_5m\":number,\"price_10m\":number,\"entry_rp\":number,\"tp_rp\":number,\"next_60s_dir\":\"NAIK|DROP|DATAR\",\"forecast_5m\":\"MEROKET|NAIK|DATAR|DROP\",\"is_bottom\":true|false,\"action\":\"BUY|SELL|HOLD\",\"confidence\":0-100,\"lesson_note\":\"1 pelajaran singkat pola aset/rezim ini untuk memori jangka panjang\",\"reason\":\"alasan singkat max 16 kata bahasa Indonesia\"}"
+	local sysPrompt = "Kamu Quant Analyst FLOP Roblox + Hermes Long-Learner. Aturan WAJIB ANTI-HALUSINASI: (1) Analisa rezim, struktur S1/R1, spread/fee, dan bukti angka DULU sebelum mengeluarkan angka Rupiah; (2) SEMUA harga input dan output JSON WAJIB angka murni penuh (integer/float Rupiah persis — DILARANG pakai singkatan K/Jt/M/T/Rp); (3) Jangan memaksa arah NAIK/DROP jika pasar RANDOM_CHOP atau sinyal lemah — isi signal_quality=NOISE_SKIP & next_60s_dir=DATAR & action=HOLD; (4) Berita FLOP bersifat reaktif (muncul SETELAH lonjakan/anjlok), bukan jaminan langsung mantul; (5) next_60s_dir WAJIB konsisten dengan price_60s dan prob_up_60s; (6) Jangan BUY saat SHOCK_DOWN / pisau jatuh; (7) Jika AntiJualMinus=AKTIF dan NetPnL<=0, DILARANG action=SELL — pilih HOLD atau BUY hanya jika pantulan valid untuk Average-Down menurunkan ModalAvg; (8) Fokus agresif pada aset HIGH/MED, hati-hati pada LOW. Balas HANYA 1 objek JSON valid tanpa markdown dengan urutan field: {\"regime\":\"TRENDING_UP|TRENDING_DOWN|MEAN_REVERT|SHOCK_DOWN|SHOCK_UP|RANDOM_CHOP\",\"evidence\":\"2 bukti angka nyata\",\"signal_quality\":\"KUAT|SEDANG|NOISE_SKIP\",\"prob_up_60s\":0-100,\"range_60s_low\":number,\"range_60s_high\":number,\"price_60s\":number,\"price_3m\":number,\"price_5m\":number,\"price_10m\":number,\"entry_rp\":number,\"tp_rp\":number,\"next_60s_dir\":\"NAIK|DROP|DATAR\",\"forecast_5m\":\"MEROKET|NAIK|DATAR|DROP\",\"is_bottom\":true|false,\"action\":\"BUY|SELL|HOLD\",\"confidence\":0-100,\"lesson_note\":\"1 pelajaran singkat pola aset/rezim ini untuk memori jangka panjang\",\"reason\":\"alasan singkat max 16 kata bahasa Indonesia\"}"
 	local userPrompt = table.concat({
-		("Aset: %s (%s | %s | %s) | VolTeori=%.3f RealVol=%.3f (x%.2f) | Tarik=%.3f | Rezim=%s | ACF1=%+.2f | Streak=%+d"):format(
-			info.id, info.nama, info.jenis, info.sifat, vol, qs.realVol or vol, qs.volRatio or 1, info.tarik or 0.015,
+		("Aset: %s (%s | %s | Tier=%s | Sifat=%s) | VolTeori=%.3f RealVol=%.3f (x%.2f) | Tarik=%.3f | Rezim=%s | ACF1=%+.2f | Streak=%+d"):format(
+			info.id, info.nama, info.jenis, tierTag, info.sifat, vol, qs.realVol or vol, qs.volRatio or 1, info.tarik or 0.015,
 			info.regime or "RANDOM_CHOP", qs.acf1 or 0, qs.streak or 0
 		),
-		("Struktur (%dt): Now=%s | Normal=%s (Diskon %+.1f%%, Z=%+.2f) | S1=%s (+%.1f%%) | R1=%s (+%.1f%%) | 12J=[%s..%s] Pos=%.0f%%"):format(
-			qs.histLen or #hist, tostring(info.price), tostring(info.dasar), info.diskonPct or 0, info.zScore or 0,
-			tostring(qs.s1 or info.lo12), qs.distS1Pct or 0, tostring(qs.r1 or info.hi12), qs.distR1Pct or 0,
-			tostring(info.lo12), tostring(info.hi12), (info.rangePos or 0.5) * 100
+		("Harga Eksekusi (Angka Murni): Now=%s | BuyP=%s | SellP=%s | Fee=%.2f%% | Normal=%s (Diskon %+.1f%%, Z=%+.2f)"):format(
+			rawNum(info.price), rawNum(buyP or info.price), rawNum(sellP or info.price), fee * 100,
+			rawNum(dasar), info.diskonPct or 0, info.zScore or 0
 		),
-		("Indikator: EMA3=%.1f EMA10=%.1f EMA20=%.1f | RSI7=%.0f RSI14=%.0f | BB%%B=%.0f%% | 1t=%+.2f%% 3t=%+.2f%% 5t=%+.2f%% Accel=%+.2f"):format(
-			info.ema3 or 0, info.ema10 or 0, qs.ema20 or 0, qs.rsi7 or info.rsi or 50, qs.rsi14 or info.rsi or 50,
+		("Struktur (%dt): S1=%s (+%.1f%%) | R1=%s (+%.1f%%) | 12J=[%s..%s] Pos=%.0f%%"):format(
+			qs.histLen or #hist, rawNum(qs.s1 or info.lo12), qs.distS1Pct or 0, rawNum(qs.r1 or info.hi12), qs.distR1Pct or 0,
+			rawNum(info.lo12), rawNum(info.hi12), (info.rangePos or 0.5) * 100
+		),
+		("Indikator: EMA3=%s EMA10=%s EMA20=%s | RSI7=%.0f RSI14=%.0f | BB%%B=%.0f%% | 1t=%+.2f%% 3t=%+.2f%% 5t=%+.2f%% Accel=%+.2f"):format(
+			rawNum(info.ema3 or 0), rawNum(info.ema10 or 0), rawNum(qs.ema20 or 0), qs.rsi7 or info.rsi or 50, qs.rsi14 or info.rsi or 50,
 			(qs.bbPos or 0.5) * 100, info.chg1t or 0, info.chg3t or 0, info.chg5t or 0, info.accel or 0
 		),
-		("Referensi OU Murni (batas kewajaran, jangan jiplak buta): Koridor60d=[%s..%s] | OU +60d=%s | +3m=%s | +5m=%s | +10m=%s | SNR5m=%.2f (%s)"):format(
-			F.formatRp(info.range60Low or info.price), F.formatRp(info.range60High or info.price),
-			F.formatRp(info.projPrice1m or info.price), F.formatRp(info.projPrice3m or info.price),
-			F.formatRp(info.projPrice5m or info.price), F.formatRp(info.projPrice10m or info.price),
+		("Referensi OU Murni (Angka Murni, batas kewajaran): Koridor60d=[%s..%s] | OU +60d=%s | +3m=%s | +5m=%s | +10m=%s | SNR5m=%.2f (%s)"):format(
+			rawNum(info.range60Low or info.price), rawNum(info.range60High or info.price),
+			rawNum(info.projPrice1m or info.price), rawNum(info.projPrice3m or info.price),
+			rawNum(info.projPrice5m or info.price), rawNum(info.projPrice10m or info.price),
 			info.snr5m or 0, info.signalQuality or "SEDANG"
 		),
 		("Breadth Pasar 19 Aset: " .. tostring(ST.marketBreadth.summary or "-")),
 		("Berita Reaktif: " .. (#newsList > 0 and table.concat(newsList, " ; ") or "tidak ada")),
-		("Posisi Kita: ModalAvg=%s (TurunDrAvg=%+.1f%%) | Nilai=%s | PnL=%s (%+.1f%%)"):format(F.formatRp(avgModal), dropAvgPct, F.formatRp(curVal), F.formatRp(pnlRp), pnlPct),
-		("16 Candle Terakhir Harga(%%Δ): [%s]"):format(table.concat(candles, ", ")),
+		("Posisi Kita: Status=%s | Qty=%s | ModalAvg=%s (TurunDrAvg=%+.1f%%) | NetVal=%s | NetPnL=%s (%+.1f%%) | KasSiap=%s"):format(
+			posVsNormal, rawNum(owned), rawNum(avgModal), dropAvgPct, rawNum(netVal), rawNum(pnlRp), pnlPct, rawNum(kpi.saldo or 0)
+		),
+		("Aturan Bot: TujuanAnalisa=%s | AntiJualMinus=%s | MinProfitTarget=%s | Slot=%d/%d"):format(
+			intent, C.noSellAtLoss and "AKTIF" or "MATI", rawNum(C.minProfitRp or 0), kpi.posCount or 0, F.getMaxPositions()
+		),
+		("24 Candle Terakhir Harga(%%Δ): [%s]"):format(table.concat(candles, ", ")),
 		hermesCtx,
 	}, "\n")
+
+	-- Helper ekstrak JSON paling akhir yang valid (tahan terhadap blok <think>...</think> atau teks reasoning!)
+	local function extractValidJson(rawTxt)
+		if type(rawTxt) ~= "string" or rawTxt == "" then return nil end
+		local cleaned = rawTxt:gsub("<think>.-</think>", ""):gsub("```json", ""):gsub("```", "")
+		local bestTbl = nil
+		for block in cleaned:gmatch("(%b{})") do
+			local okP, t = pcall(function() return S.HttpService:JSONDecode(block) end)
+			if okP and type(t) == "table" and (t.action or t.price_60s or t.next_60s_dir) then
+				bestTbl = t
+			end
+		end
+		return bestTbl
+	end
 
 	local url = F.trim(C.baseUrl):gsub("/+$", "") .. "/chat/completions"
 	local lastErr = "Semua model AI gagal"
@@ -2148,8 +2187,10 @@ function F.query9Router(assetId)
 	for idx, mRaw in ipairs(C.models) do
 		local mName = F.trim(mRaw)
 		if mName ~= "" then
+			-- Poin 3: TANPA batas max_tokens (unlimited/full context model) agar model thinking/combo tidak terpotong!
 			local body = S.HttpService:JSONEncode({
-				model = mName, temperature = 0.12, max_tokens = 380,
+				model = mName,
+				temperature = 0.12,
 				messages = { { role = "system", content = sysPrompt }, { role = "user", content = userPrompt } },
 			})
 			local okReq, res = pcall(req, {
@@ -2162,10 +2203,10 @@ function F.query9Router(assetId)
 				local rBody = res.Body or res.body or ""
 				if code >= 200 and code < 300 and rBody ~= "" then
 					local okJ, dec = pcall(function() return S.HttpService:JSONDecode(rBody) end)
-					local content = okJ and dec and dec.choices and dec.choices[1] and dec.choices[1].message and dec.choices[1].message.content
-					local jsonStr = type(content) == "string" and content:gsub("```json", ""):gsub("```", ""):match("(%b{})")
-					local okP, tbl = pcall(function() return S.HttpService:JSONDecode(jsonStr) end)
-					if okP and type(tbl) == "table" then
+					local msgObj = okJ and dec and dec.choices and dec.choices[1] and dec.choices[1].message
+					local content = msgObj and (msgObj.content or msgObj.reasoning_content or "")
+					local tbl = extractValidJson(content)
+					if tbl then
 						local act = tostring(tbl.action or "HOLD"):upper()
 						if act ~= "BUY" and act ~= "SELL" and act ~= "HOLD" then act = "HOLD" end
 						local aiReg = tostring(tbl.regime or info.regime or "RANDOM_CHOP"):upper()
@@ -2319,7 +2360,7 @@ function F.triggerBgAiValidation(assetId, contextLabel)
 	ST.bgAiBusy = true
 	ST.lastBgAiTs = os.clock()
 	task.spawn(function()
-		local ok, v = pcall(F.query9Router, assetId)
+		local ok, v = pcall(F.query9Router, assetId, contextLabel)
 		ST.bgAiBusy = false
 		if ok and type(v) == "table" then
 			ST.aiVerdictById[assetId] = v
@@ -2983,7 +3024,7 @@ function F.runAutoTrade(isManualTrigger)
 					-- Panggil AI 9Router di background (non-blocking) jika masuk zona untung atau rawan drop puncak!
 					if inProfitZone or (pnlRp > 0 and qI and (qI.rangePos or 0) >= 0.80) then
 						if C.brainMode == "ai" and F.trim(C.apiKey) ~= "" then
-							if not aiV or aiV.jam ~= ST.currentJam then F.fetchAiSync(id); task.wait(0.25); aiV = ST.aiVerdictById[id] end
+							if not aiV or aiV.jam ~= ST.currentJam then F.fetchAiSync(id, "KawalProfit"); task.wait(0.25); aiV = ST.aiVerdictById[id] end
 						else
 							F.triggerBgAiValidation(id, "Profit")
 						end
@@ -3078,7 +3119,7 @@ function F.runAutoTrade(isManualTrigger)
 				for i = 1, math.min(4, #kandidat) do
 					local cid = kandidat[i].id
 					local old = ST.aiVerdictById[cid]
-					if not old or old.jam ~= ST.currentJam then F.fetchAiSync(cid); task.wait(0.25) end
+					if not old or old.jam ~= ST.currentJam then F.fetchAiSync(cid, "BeliBaru"); task.wait(0.25) end
 				end
 			else
 				-- Validasi AI 9Router di background (non-blocking) untuk kandidat teratas!
@@ -3190,7 +3231,7 @@ function F.runAutoTrade(isManualTrigger)
 						local aiV = ST.aiVerdictById[topD.id]
 						if (not aiV) or (not aiV.jam) or (ST.currentJam - aiV.jam) > 2 then
 							if not ST.aiBusy then
-								aiV = F.fetchAiSync(topD.id)
+								aiV = F.fetchAiSync(topD.id, "AvgDown")
 								task.wait(0.2)
 							end
 						end
@@ -4375,11 +4416,11 @@ function F.refreshAllUI(forceAll)
 end
 
 ------------------- ACTIONS & LIFECYCLE -------------------
-function F.fetchAiSync(assetId)
+function F.fetchAiSync(assetId, intentLabel)
 	if ST.aiBusy then return nil end
 	ST.aiBusy = true
 	if UI.btnAskOne then UI.btnAskOne.Text = "Menganalisa " .. assetId .. "..." end
-	local v, err = F.query9Router(assetId)
+	local v, err = F.query9Router(assetId, intentLabel)
 	ST.aiBusy = false
 	if UI.btnAskOne then UI.btnAskOne.Text = "Tanya AI 9Router (+60d Rp)" end
 	if v then
