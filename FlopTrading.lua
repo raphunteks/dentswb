@@ -1,9 +1,12 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v5.7 — SMART AVG-DOWN + HIGH/MED FOCUS + ECO WEB)
+--  FlopTradingAI_Standalone.lua (v5.8 — PURE FLOP PHYSICS AUTO-TRADE + FAST COMPOUND)
 --  Glassmorphism FLOP Trading Terminal (4 Tab Sederhana)
+--  + Pure FLOP Physics Engine v5.8: Auto-Trade 100% rumus fisika FLOP
+--    (0ms, AI 9Router dinonaktifkan dari Auto-Trade, tetap aktif utk tombol manual!)
+--    Wajib diskon di bawah Harga Normal (dasar) + Fast Compound TP (OR % & Normal-Cross)
+--    + Valas tidak memakan slot Auto-Trade + Smart Avg-Down Murni Fisika
 --  + Smart Average-Down v5.7: Rumus target newAvgModal vs Harga Normal
---    & Proyeksi +10m + Validasi Sinkron AI 9Router + Fokus HIGH > MEDIUM
---    (minimalisir LOW) + Cap Ekuitas Anti-Nyangkut + Auto-Exec Permanen
+--    & Proyeksi +10m + Fokus HIGH > MEDIUM (minimalisir LOW) + Auto-Exec Permanen
 --  + PlayerGui Fix v5.6: Root UI di PlayerGui (0 error "lacking capability
 --    Plugin" di callback Activated/Heartbeat/spawn) + F.isGuiAlive() aman
 --  + Mobile Touch Overhaul v5.5: Semua tombol pakai .Activated +
@@ -1157,7 +1160,8 @@ function F.pushWebSnapshot()
 	if b and type(b.lessons) == "table" then
 		for i = 1, math.min(8, #b.lessons) do
 			local ls = b.lessons[i]
-			table.insert(recentLessons, type(ls) == "string" and ls or tostring(ls.note or ls.id or ""))
+			local txt = type(ls) == "string" and ls or tostring(ls.text or ls.note or ls.lesson or ls.id or "")
+			if txt ~= "" then table.insert(recentLessons, txt) end
 		end
 	end
 
@@ -1176,14 +1180,14 @@ function F.pushWebSnapshot()
 			isSynced = kpi.isSynced, totalVal = kpi.totalVal, saldo = kpi.saldo, dompet = F.getWalletUang(),
 			assetVal = kpi.assetVal, pnl12h = kpi.pnl12h, pnl12hPct = kpi.pnl12hPct,
 			netProfit = kpi.netProfit, netPct = kpi.netPct, masuk = kpi.masuk,
-			posCount = kpi.posCount, maxPositions = F.getMaxPositions(),
+			posCount = kpi.tradePosCount or kpi.posCount, maxPositions = F.getMaxPositions(),
 			sessionDelta = kpi.sessionDelta, sessionWins = ST.sessionWins, sessionLosses = ST.sessionLosses,
 			myRank = ri.myRank, top10Gap = ri.top10Gap, top1Gap = ri.top1Gap, top1Name = ri.top1Name,
 		},
 		bot = {
 			autoTrade = C.autoTrade, paperTrade = C.paperTrade, noSellAtLoss = C.noSellAtLoss,
 			stylePreset = C.stylePreset, sisaDetik = F.getSisaDetik(), currentJam = ST.currentJam,
-			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v5.6",
+			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v5.8",
 		},
 		holdings = holdings, market = market, history = history, news = news, sultanBoard = sultan,
 		hermes = {
@@ -1440,12 +1444,14 @@ function F.computeKPIs()
 	local isSynced = C.paperTrade or (acc ~= nil)
 	local saldo = (acc and tonumber(acc.saldo)) or 0
 	local masuk = (acc and tonumber(acc.masuk)) or 0
-	local curV, prevV, pos = 0, 0, 0
+	local curV, prevV, pos, tradePos = 0, 0, 0, 0
 	if acc and type(acc.aset) == "table" then
 		for id, qtyRaw in pairs(acc.aset) do
 			local qty = tonumber(qtyRaw) or 0
 			if qty > 0 then
 				pos += 1
+				local meta = ST.ASET_BY_ID[id]
+				if not (meta and meta.jenis == "Valas") then tradePos += 1 end
 				local _, curSell  = F.getBuySellPrice(id)
 				local _, prevSell = F.applySpread(id, F.getPrice12hAgo(id))
 				curV  += qty * (curSell or 0)
@@ -1476,7 +1482,7 @@ function F.computeKPIs()
 		totalVal = totalV, saldo = saldo, assetVal = curV,
 		pnl12h = pnl12, pnl12hPct = prevV > 0 and (pnl12 / prevV * 100) or 0,
 		netProfit = netP, netPct = masuk > 0 and (netP / masuk * 100) or 0,
-		posCount = pos, masuk = masuk,
+		posCount = pos, tradePosCount = tradePos, masuk = masuk,
 		sessionDelta = ST.sessionStartNet and (netP - ST.sessionStartNet) or 0,
 	}
 end
@@ -1926,20 +1932,18 @@ function F.updateSGD(mem, vec, pUp, dir, patKey, ret)
 	return true
 end
 
--- Prediksi arah ke depan (+5m/+10m + Hybrid AI 9Router) untuk keputusan SMART HOLD vs DROP
-function F.predictForward(id)
+-- Prediksi arah ke depan (ignoreAi=true -> 100% Pure FLOP Physics untuk Auto-Trade; false -> tampilkan AI manual di UI)
+function F.predictForward(id, ignoreAi)
 	local qI = ST.analysisById[id]
 	if not qI then return "HOLD", 50, "Data belum siap" end
-	local aiV = ST.aiVerdictById[id]
+	local aiV = (not ignoreAi) and ST.aiVerdictById[id] or nil
 
-	-- Jika ada validasi AI 9Router segar (maks 2 tick terakhir, dari mode AI atau background hybrid), pakai sebagai validator utama!
+	-- AI 9Router hanya dipakai untuk tampilan manual UI (bukan penghambat Auto-Trade!)
 	if aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2 then
 		if (aiV.action == "SELL" or aiV.forecast5m == "DROP") and aiV.confidence >= 62 then
 			return "DROP", aiV.confidence, "AI 9Router prediksi DROP: " .. aiV.reason
 		elseif (aiV.action == "BUY" or aiV.forecast5m == "MEROKET" or aiV.isBottom) and aiV.confidence >= 62 then
 			return "NAIK", aiV.confidence, "AI 9Router prediksi " .. (aiV.forecast5m or "NAIK") .. ": " .. aiV.reason
-		elseif C.brainMode == "ai" then
-			return "HOLD", aiV.confidence, "AI 9Router saran HOLD: " .. aiV.reason
 		end
 	end
 
@@ -2725,16 +2729,15 @@ function F.decideAgenticBuy(qI, aiV, kpi)
 
 	local k = kpi or F.computeKPIs()
 	local maxPos = F.getMaxPositions()
-	local slotsLeft = math.max(1, maxPos - (k.posCount or 0))
+	local usedSlots = (k.tradePosCount ~= nil) and k.tradePosCount or (k.posCount or 0)
+	local slotsLeft = math.max(1, maxPos - usedSlots)
 	local tier = F.getRiskTier(qI.sifat) -- 3=HIGH, 2=MEDIUM, 1=LOW
 	local tierTag = tier == 3 and "HIGH" or (tier == 2 and "MED" or "LOW")
 
-	local aiFresh = aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2
-	local aiIsNoise = aiFresh and aiV.signalQuality == "NOISE_SKIP"
-	local ai60Up = aiFresh and (not aiIsNoise) and aiV.next60sDir == "NAIK" and (aiV.pct60s or 0) > 0.2 and (aiV.probUp60 or 50) >= 57
-	local ai60Drop = aiFresh and aiV.next60sDir == "DROP" and ((aiV.pct60s or 0) <= -1.0 or (aiV.probUp60 or 50) <= 38) and aiV.confidence >= 66
-	local aiConfirms = aiFresh and (not aiIsNoise) and (aiV.isBottom or aiV.forecast5m == "MEROKET" or (ai60Up and (aiV.pct5m or 0) >= 2.5) or (aiV.action == "BUY" and aiV.confidence >= 72))
-	local aiWarnsDrop = aiFresh and (ai60Drop or aiV.regime == "SHOCK_DOWN" or aiV.forecast5m == "DROP" or (aiV.action == "SELL" and aiV.confidence >= 68))
+	-- Auto-Trade v5.8: 100% Pure FLOP Physics (tidak diblokir/diperlambat AI 9Router!)
+	local aiConfirms = false
+	local aiWarnsDrop = false
+	local aiIsNoise = false
 
 	local baseShare = 100 / math.min(slotsLeft, 10)
 	local scoreAdj = (score >= 5 and 4 or (score == 4 and 2 or (score <= 2 and -2 or 0))) + (aiConfirms and 2 or 0)
@@ -2760,28 +2763,29 @@ function F.decideAgenticBuy(qI, aiV, kpi)
 	end
 
 	local riskNote = ""
-	if aiWarnsDrop or qI.regime == "SHOCK_DOWN" then
+	if qI.regime == "SHOCK_DOWN" or qI.isFallingKnife then
 		pct = 0
-		riskNote = ai60Drop and (" [AI 60d DROP -> " .. F.formatRp(aiV.price60s or 0) .. ", tunggu murah]") or " [cegah: SHOCK/DROP]"
-	elseif (aiIsNoise or qI.signalQuality == "NOISE_SKIP") and not (qI.isBottomRebound or qI.isChartLowBounce) then
-		pct = math.min(pct, tier == 3 and 14 or 8)
-		riskNote = " [NOISE: rem]"
-	elseif ST.lossStreak >= 2 and not aiConfirms then
-		pct = math.max(5, math.floor(pct * 0.8))
+		riskNote = " [cegah: pisau jatuh]"
+	elseif (qI.diskonPct or 0) < 3.0 then
+		pct = 0
+		riskNote = " [cegah: di atas/terlalu dekat normal]"
+	elseif ST.lossStreak >= 2 then
+		pct = math.max(5, math.floor(pct * 0.85))
 		riskNote = " [rem risiko]"
 	end
 
-	return pct, score, ("%s Slot %d/%d -> %d%% (%d/5: %s)%s"):format(tierTag, (k.posCount or 0) + 1, maxPos, pct, score, summary, riskNote)
+	return pct, score, ("%s Slot %d/%d -> %d%% (%d/5: %s)%s"):format(tierTag, usedSlots + 1, maxPos, pct, score, summary, riskNote)
 end
 
--- Hitung modal beli dengan Batas Konsentrasi Ekuitas per Tier (HIGH<=28%, MED<=18%, LOW<=12%) + Cadangan Kas 10%
+-- Hitung modal beli dengan Batas Konsentrasi Ekuitas per Tier (v5.8: fokus HIGH<=30%, MED<=20%, minimalisir LOW<=6%) + Cadangan Kas 10%
 function F.calcOrderRp(kpi, pctOverride, allowFullAllIn, isDca, assetSifat)
 	local minO = (ST.PasarData and ST.PasarData.MIN_ORDER) or 1000
 	local saldoTunai = math.max(0, math.floor(tonumber(kpi and kpi.saldo) or 0))
 	if saldoTunai < minO then return 0 end
 	local pct = math.clamp(tonumber(pctOverride) or C.orderPct or 25, 5, 100)
 	local maxPos = F.getMaxPositions()
-	local slotsLeft = math.max(1, maxPos - ((kpi and kpi.posCount) or 0))
+	local usedSlots = (kpi and kpi.tradePosCount ~= nil) and kpi.tradePosCount or ((kpi and kpi.posCount) or 0)
+	local slotsLeft = math.max(1, maxPos - usedSlots)
 
 	-- Sisakan kas cadangan 10% untuk DCA/serok saat masih ada >=2 slot kosong (kecuali manual 100%)
 	local reserveRate = (C.sizingMode == "manual" and pct >= 95) and 0 or (slotsLeft >= 2 and 0.10 or (allowFullAllIn and 0.05 or 0.10))
@@ -2807,7 +2811,8 @@ function F.calcOrderRp(kpi, pctOverride, allowFullAllIn, isDca, assetSifat)
 	return math.max(minO, math.min(saldoTunai, nominal))
 end
 
--- Scan aset BARU lintas Kripto/Saham/Global: PRIORITAS MUTLAK HIGH RISK > MEDIUM > LOW, lalu Titik Rendah 12J + Sektor!
+-- Scan aset BARU lintas Kripto/Saham/Global (v5.8 PURE FLOP PHYSICS):
+-- WAJIB DISKON DI BAWAH HARGA NORMAL (dasar) agar gravitasi tarik FLOP 100% memihak naik (ANTI-BELI PUCUK / ANTI-MINUS)!
 function F.getBestBuyCandidates(acc, st)
 	local out = {}
 	local secOwned = { Kripto = 0, Saham = 0, Global = 0 }
@@ -2826,29 +2831,35 @@ function F.getBestBuyCandidates(acc, st)
 			local qI = ST.analysisById[a.id]
 			if owned <= 0 and cooled and qI and not qI.isFallingKnife and qI.regime ~= "SHOCK_DOWN" then
 				local tier = F.getRiskTier(a.sifat)
-				local jalurDasar = qI.isBottomRebound or ((qI.expectedEdge or 0) >= 1.0 and (qI.action == "BUY" or qI.zScore <= st.maxZ or qI.diskonPct >= 3.5 or (qI.newsText and qI.newsText:sub(1, 1) == "-")))
-				local jalurGrafikRendah = qI.isChartLowBounce
-				local jalurBreakout = F.isBreakoutValid(qI)
-				-- Fokus v5.7: LOW RISK hanya diambil bila benar-benar diskon dalam (>=10% / Bottom Rebound kuat)!
-				if tier == 1 then
-					if qI.isBottomRebound or (qI.diskonPct or 0) >= 10.0 or (qI.isChartLowBounce and (qI.score or 0) >= 75) then
+				local disk = tonumber(qI.diskonPct) or 0
+				local hasBadNews = (qI.newsText and qI.newsText:sub(1, 1) == "-")
+				local braking = (qI.accel or 0) >= -0.15 or (qI.chg1t or 0) >= -0.45 or (qI.rsi or 50) <= 38 or qI.isBottomRebound
+				-- ATURAN BESI FISIKA FLOP: Hanya beli saat harga NYATA di bawah dasar (diskon > 0) & mulai mengerem/mantul!
+				if tier == 3 then
+					if braking and (disk >= 5.5 or (hasBadNews and disk >= 3.0) or (qI.isBottomRebound and disk >= 4.0)) then
 						table.insert(out, qI)
 					end
-				elseif jalurDasar or jalurGrafikRendah or jalurBreakout then
-					table.insert(out, qI)
+				elseif tier == 2 then
+					if braking and (disk >= 4.5 or (hasBadNews and disk >= 3.0) or (qI.isBottomRebound and disk >= 3.5)) then
+						table.insert(out, qI)
+					end
+				else
+					-- LOW RISK diminimalisir: wajib diskon ekstrem >= 12% di bawah dasar!
+					if braking and disk >= 12.0 and qI.isBottomRebound then
+						table.insert(out, qI)
+					end
 				end
 			end
 		end
 	end
 	table.sort(out, function(a, b)
-		-- PRIORITAS MUTLAK #1: Tier Risiko HIGH (120) > MEDIUM (80) > LOW (40)
-		-- Di dalam tier yang sama: Titik Rendah Grafik 12J / Dasar + Diversifikasi Sektor + Skor Prediksi!
+		-- PRIORITAS MUTLAK #1: Tier Risiko HIGH (120) > MEDIUM (80) > LOW (40) + Diskon Fisika dari Harga Normal (dasar)!
 		local ta, tb = F.getRiskTier(a.sifat), F.getRiskTier(b.sifat)
 		local sa, sb = secOwned[a.jenis] or 0, secOwned[b.jenis] or 0
 		local divA = sa == 0 and 8 or (sa >= 3 and -6 or 0)
 		local divB = sb == 0 and 8 or (sb >= 3 and -6 or 0)
-		local ba = (ta * 40) + (a.isBottomRebound and 20 or (a.isChartLowBounce and 15 or 0)) + divA + (a.score or 0) * 0.2 + (F.isBreakoutValid(a) and 6 or 0)
-		local bb = (tb * 40) + (b.isBottomRebound and 20 or (b.isChartLowBounce and 15 or 0)) + divB + (b.score or 0) * 0.2 + (F.isBreakoutValid(b) and 6 or 0)
+		local ba = (ta * 40) + math.min(45, (a.diskonPct or 0) * 2.2) + (a.isBottomRebound and 18 or 0) + divA + (a.score or 0) * 0.15
+		local bb = (tb * 40) + math.min(45, (b.diskonPct or 0) * 2.2) + (b.isBottomRebound and 18 or 0) + divB + (b.score or 0) * 0.15
 		return ba > bb
 	end)
 	return out
@@ -2889,18 +2900,13 @@ function F.evaluateAverageDown(acc, kpi)
 					local fellAgain = (not lastPrice) or (curP <= lastPrice * 0.88)
 					local cooled = (ST.currentJam - (ST.lastDcaTick[id] or -999)) >= 3
 
-					local aiV = ST.aiVerdictById[id]
-					local aiFresh = aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2
-					local aiNoise = aiFresh and aiV.signalQuality == "NOISE_SKIP"
-					local aiOk = aiFresh and (not aiNoise) and (aiV.isBottom or aiV.action == "BUY" or aiV.forecast5m == "MEROKET" or aiV.next60sDir == "NAIK")
-					local aiDrop = aiFresh and ((aiV.next60sDir == "DROP" and (aiV.pct60s or 0) <= -0.9 and aiV.confidence >= 65) or aiV.forecast5m == "DROP" or (aiV.action == "SELL" and aiV.confidence >= 65))
-
+					-- Pure FLOP Physics v5.8: Avg-Down 100% fisika (tidak diperlambat/diblokir AI 9Router)
 					local readyBounce = qI.isBottomRebound
 						or qI.isChartLowBounce
-						or ((qI.chg1t or 0) >= 0.25 and (qI.rsi or 50) <= 48)
-						or (qI.forecast5m or 0) >= 1.2
-						or (qI.forecast10m or 0) >= 2.5
-						or aiOk
+						or ((qI.chg1t or 0) >= 0.20 and (qI.rsi or 50) <= 50)
+						or (qI.accel or 0) > 0.15
+						or (qI.forecast5m or 0) >= 1.0
+						or (qI.forecast10m or 0) >= 2.0
 
 					-- Ambang jatuh adaptif per Tier & kondisi AvgModal vs Normal:
 					-- HIGH/MED yang beli di atas normal (avgModal > dasar): mulai rescue di -8% saat harga sudah <= normal!
@@ -2908,7 +2914,7 @@ function F.evaluateAverageDown(acc, kpi)
 					local triggerOk = false
 					local modeTag = "AvgDown"
 					if tier == 1 then
-						triggerOk = dropFromAvgPct >= 22 and (dasar <= 0 or curP <= dasar * 0.95) and (qI.isBottomRebound or aiOk)
+						triggerOk = dropFromAvgPct >= 22 and (dasar <= 0 or curP <= dasar * 0.95) and qI.isBottomRebound
 						modeTag = "LowDeepRescue"
 					else
 						local minDeep = tier == 3 and 13 or 15
@@ -2921,7 +2927,7 @@ function F.evaluateAverageDown(acc, kpi)
 						end
 					end
 
-					if triggerOk and readyBounce and not aiDrop and (cooled or fellAgain) then
+					if triggerOk and readyBounce and (cooled or fellAgain) then
 						-- Batas konsentrasi total per aset (termasuk modal lama!) agar tidak ALL-IN 1 koin nyangkut
 						local maxEqCapPct = tier == 3 and 0.35 or (tier == 2 and 0.24 or 0.09)
 						local curVal = qty * (sellP or curP)
@@ -2929,10 +2935,9 @@ function F.evaluateAverageDown(acc, kpi)
 						local roomRp = math.floor(totalEq * maxEqCapPct - curExposure)
 
 						if roomRp >= minO then
-							-- Target pantulan realistis: maksimal antara Harga Normal, Proyeksi Quant +10m, & AI +10m
+							-- Target pantulan realistis murni Fisika FLOP: maksimal antara Harga Normal & Proyeksi OU +10m
 							local proj10 = math.max(
 								tonumber(qI.projPrice10m) or 0,
-								(aiFresh and tonumber(aiV.price10m)) or 0,
 								dasar,
 								curP * 1.08
 							)
@@ -2966,7 +2971,6 @@ function F.evaluateAverageDown(acc, kpi)
 										+ (isOverNormal and 25 or 0)
 										+ math.min(40, dropFromAvgPct)
 										+ math.min(20, upsideToTargetPct * 0.6)
-										+ (aiOk and 12 or 0)
 									table.insert(out, {
 										id = id, avgModal = avgModal, newAvg = newAvg, avgDropPct = avgDropPct,
 										curPrice = curP, dasar = dasar, proj10 = proj10, upsidePct = upsideToTargetPct,
@@ -3016,34 +3020,29 @@ function F.runAutoTrade(isManualTrigger)
 					local heldTicks = math.max(0, ST.currentJam - ST.entryTickById[id])
 
 					local useRpMode = (C.minProfitRp or 0) > 0
-					local inProfitZone = useRpMode and (pnlRp >= C.minProfitRp) or (pnlPct >= C.takeProfitPct)
+					local tpPctTarget = math.max(3, tonumber(C.takeProfitPct) or 10)
+					-- FIX v5.8: OR (bukan AND-only Rp!) agar aset bermodal kecil/menengah tetap panen saat >= takeProfitPct, aset besar tetap panen di >= minProfitRp!
+					local inProfitZone = (useRpMode and pnlRp >= C.minProfitRp) or (pnlPct >= tpPctTarget)
 					local hitMaxRp = useRpMode and (C.maxProfitRp or 0) > 0 and (pnlRp >= C.maxProfitRp)
 					local qI = ST.analysisById[id]
-					local aiV = ST.aiVerdictById[id]
+					local curDasar = (meta and tonumber(meta.dasar)) or 0
+					local curPrice = (qI and qI.price) or sellP or 0
 
-					-- Panggil AI 9Router di background (non-blocking) jika masuk zona untung atau rawan drop puncak!
-					if inProfitZone or (pnlRp > 0 and qI and (qI.rangePos or 0) >= 0.80) then
-						if C.brainMode == "ai" and F.trim(C.apiKey) ~= "" then
-							if not aiV or aiV.jam ~= ST.currentJam then F.fetchAiSync(id, "KawalProfit"); task.wait(0.25); aiV = ST.aiVerdictById[id] end
-						else
-							F.triggerBgAiValidation(id, "Profit")
-						end
-					end
-
-					local fwd, fwdConf = F.predictForward(id)
-					local jarakTurun = (ST.pumpLockById[id] and (ST.currentJam - ST.pumpLockById[id]) <= 3) and 1.2 or 2.2
+					-- Auto-Trade v5.8: 100% Pure FLOP Physics (0 HTTP lag, AI 9Router dinonaktifkan dari Auto-Trade!)
+					local fwd, fwdConf = F.predictForward(id, true)
+					local jarakTurun = (ST.pumpLockById[id] and (ST.currentJam - ST.pumpLockById[id]) <= 3) and 1.1 or 1.8
 					local peakPct = ST.peakPnlById[id]
 
-					-- Deteksi DROP JAUH / 60d DROP AI (Big Drop Protection): langsung kunci untung sebelum berbalik rugi!
-					local aiFreshSell = aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2
-					local aiSaysBigDrop = aiFreshSell and (
-						aiV.forecast5m == "DROP"
-						or (aiV.next60sDir == "DROP" and (aiV.pct60s or 0) <= -1.5 and aiV.confidence >= 70)
-						or (aiV.action == "SELL" and aiV.confidence >= 72)
-					)
+					-- Physics Normal-Cross Fast Compound: jika sudah untung bersih >= +4.5% DAN harga sudah menembus di atas Normal (gravitasi mulai menarik turun!)
+					local overNormalHarvest = pnlRp > 0 and pnlPct >= 4.5 and (
+						(curDasar > 0 and curPrice >= curDasar * 1.015)
+						or (qI and (qI.rangePos or 0) >= 0.72)
+					) and (fwd == "DROP" or (qI and (qI.chg1t or 0) <= -0.25) or peakPct >= (pnlPct + 1.2))
+
+					-- Deteksi DROP JAUH (Pure Physics Big Drop Protection): langsung kunci untung sebelum berbalik rugi!
 					local isBigDropWarning = pnlRp > 0 and (
-						(fwd == "DROP" and qI and ((qI.rangePos or 0) >= 0.80 or (qI.forecast5m or 0) <= -2.2 or (qI.chg1t or 0) <= -1.2))
-						or (aiSaysBigDrop and pnlPct >= 2.0)
+						overNormalHarvest
+						or (fwd == "DROP" and qI and ((qI.rangePos or 0) >= 0.76 or (qI.forecast5m or 0) <= -1.8 or (qI.chg1t or 0) <= -1.0))
 					)
 
 					local shouldSell, sellWhy = false, ""
@@ -3057,20 +3056,22 @@ function F.runAutoTrade(isManualTrigger)
 							sellWhy = ("Target Max Tercapai (+%s) — %s"):format(F.formatRp(pnlRp), fwd)
 						end
 					elseif inProfitZone and pnlRp > 0 then
-						-- UNLIMITED RIDE: selama masih NAIK/MEROKET terus tahan biar tembus >1T; begitu prediksi DROP / berbalik puncak -> JUAL!
-						if fwd == "DROP" or aiSaysBigDrop then
+						-- UNLIMITED RIDE + FAST COMPOUND: tahan selama masih NAIK; begitu prediksi DROP / turun dari peak -> LANGSUNG PANEN!
+						if fwd == "DROP" then
 							shouldSell = true
-							sellWhy = ("Smart Lock +%s (Prediksi DROP %d%%, +5m: %+.1f%%)"):format(F.formatRp(pnlRp), fwdConf, qI and qI.forecast5m or 0)
+							sellWhy = ("Fisika Lock +%s (%+.1f%% | Prediksi DROP %d%%)"):format(F.formatRp(pnlRp), pnlPct, fwdConf)
 						elseif peakPct >= (pnlPct + jarakTurun) then
 							shouldSell = true
-							sellWhy = ("Amankan Puncak +%s (turun -%.1f%% dari peak)"):format(F.formatRp(pnlRp), peakPct - pnlPct)
+							sellWhy = ("Amankan Puncak +%s (%+.1f%%, turun -%.1f%% dr peak)"):format(F.formatRp(pnlRp), pnlPct, peakPct - pnlPct)
 						else
-							ST.smartStatusById[id] = ("Untung +%s • %s (+5m %+.1f%%) -> TAHAN UNLIMITED!"):format(F.formatRp(pnlRp), fwd, qI and qI.forecast5m or 0)
+							ST.smartStatusById[id] = ("Untung +%s (%+.1f%%) • %s -> TAHAN UNLIMITED!"):format(F.formatRp(pnlRp), pnlPct, fwd)
 						end
 					elseif isBigDropWarning then
-						-- Kunci untung lebih awal sebelum DROP JAUH (walau belum 500M, daripada berubah jadi rugi!)
+						-- Kunci untung lebih awal saat tembus Normal / sebelum DROP JAUH agar modal cepat berputar!
 						shouldSell = true
-						sellWhy = ("Kunci Untung +%s SEBELUM DROP JAUH (+5m: %+.1f%%)"):format(F.formatRp(pnlRp), qI and qI.forecast5m or 0)
+						sellWhy = overNormalHarvest
+							and ("Fast Compound +%s (%+.1f%% di atas Normal/Puncak)"):format(F.formatRp(pnlRp), pnlPct)
+							or ("Kunci Untung +%s SEBELUM DROP JAUH (+5m: %+.1f%%)"):format(F.formatRp(pnlRp), qI and qI.forecast5m or 0)
 					elseif (not C.noSellAtLoss) and pnlPct <= -C.stopLossPct then
 						shouldSell = true
 						sellWhy = ("Batas Rugi (%.1f%% / %s)"):format(pnlPct, F.formatRp(pnlRp))
@@ -3112,42 +3113,32 @@ function F.runAutoTrade(isManualTrigger)
 			end
 		end
 
-		-- TAHAP 2 (PRIORITAS UTAMA): SMART DIVERSIFIED MULTI-BUY ASET BARU (KRIPTO / SAHAM / GLOBAL)
+		-- TAHAP 2 (PRIORITAS UTAMA): PURE FLOP PHYSICS MULTI-BUY (WAJIB DISKON DI BAWAH NORMAL, 0ms TANPA AI 9ROUTER!)
 		local kandidat = F.getBestBuyCandidates(acc, st)
-		if #kandidat > 0 then
-			if C.brainMode == "ai" and F.trim(C.apiKey) ~= "" then
-				for i = 1, math.min(4, #kandidat) do
-					local cid = kandidat[i].id
-					local old = ST.aiVerdictById[cid]
-					if not old or old.jam ~= ST.currentJam then F.fetchAiSync(cid, "BeliBaru"); task.wait(0.25) end
-				end
-			else
-				-- Validasi AI 9Router di background (non-blocking) untuk kandidat teratas!
-				local topScore = select(1, F.scoreBuyConviction(kandidat[1], ST.aiVerdictById[kandidat[1].id]))
-				if topScore >= 3 then F.triggerBgAiValidation(kandidat[1].id, "Dasar") end
-			end
-		end
-
-		-- Agentic Rebalance: jika ada Jackpot Dasar 5/5 tapi slot penuh atau kas tipis, lepas 1 posisi datar (WAJIB > Rp0 jika Anti-Minus ON!)
 		local maxPos = F.getMaxPositions()
+		local usedSlots = kpi.tradePosCount or kpi.posCount
+
+		-- Agentic Rebalance: jika ada Jackpot Diskon 5/5 tapi slot penuh atau kas tipis, lepas 1 posisi datar yg SUDAH UNTUNG (> Rp0!)
 		if C.sizingMode == "agentic" and #kandidat > 0 then
-			local topPct, topScore = F.decideAgenticBuy(kandidat[1], ST.aiVerdictById[kandidat[1].id], kpi)
-			if topScore >= 5 and topPct >= 14 and (kpi.posCount >= maxPos or kpi.saldo < 2000) then
+			local topPct, topScore = F.decideAgenticBuy(kandidat[1], nil, kpi)
+			if topScore >= 5 and topPct >= 14 and (usedSlots >= maxPos or kpi.saldo < 2000) then
 				for oid, oqtyRaw in pairs(acc.aset or {}) do
 					local oqty = tonumber(oqtyRaw) or 0
-					if oqty > 0 then
+					local ometa = ST.ASET_BY_ID[oid]
+					if oqty > 0 and not (ometa and ometa.jenis == "Valas") then
 						local _, osp = F.getBuySellPrice(oid)
 						local omod = (acc.modal and tonumber(acc.modal[oid])) or 0
 						local onet = oqty * (osp or 0) * (1 - fee)
 						local opnlRp = onet - omod
 						local opnl = omod > 0 and ((onet / omod - 1) * 100) or 0
-						local ofwd = F.predictForward(oid)
+						local ofwd = F.predictForward(oid, true)
 						local okNoLoss = (not C.noSellAtLoss) or (opnlRp > 0)
-						if okNoLoss and opnl >= -1.5 and opnl <= 2.0 and ofwd ~= "NAIK" then
-							ST.agentThought = ("Rebalance: lepas %s (+%s) demi Jackpot %s 5/5!"):format(oid, F.formatRp(opnlRp), kandidat[1].id)
-							F.executeSellUnit(oid, oqty, true, "Agentic Rebalance -> Jackpot " .. kandidat[1].id, true)
+						if okNoLoss and opnl >= -1.5 and opnl <= 2.5 and ofwd ~= "NAIK" then
+							ST.agentThought = ("Rebalance: lepas %s (+%s) demi Diskon %s 5/5!"):format(oid, F.formatRp(opnlRp), kandidat[1].id)
+							F.executeSellUnit(oid, oqty, true, "Fisika Rebalance -> Diskon " .. kandidat[1].id, true)
 							task.wait(0.35)
 							acc = F.getActiveAccount(); kpi = F.computeKPIs()
+							usedSlots = kpi.tradePosCount or kpi.posCount
 							break
 						end
 					end
@@ -3156,116 +3147,69 @@ function F.runAutoTrade(isManualTrigger)
 		end
 
 		local beliBaru = 0
-		if kpi.posCount >= maxPos then
-			ST.agentThought = ("Slot penuh (%d/%d) — kawal profit unlimited & pantau drop!"):format(kpi.posCount, maxPos)
+		if usedSlots >= maxPos then
+			ST.agentThought = ("Slot trading penuh (%d/%d, Valas tdk dihitung) — kawal profit & pantau drop!"):format(usedSlots, maxPos)
 		elseif kpi.saldo < 1000 then
 			ST.agentThought = ("Tunai FLOP %s (< Rp1.000) — tunggu panen/Top Up."):format(F.formatRp(kpi.saldo))
 		else
-			local maxBuyThisScan = math.min(5, math.max(1, maxPos - kpi.posCount))
+			local maxBuyThisScan = math.min(5, math.max(1, maxPos - usedSlots))
 			for _, qI in ipairs(kandidat) do
-				if kpi.posCount >= maxPos or beliBaru >= maxBuyThisScan or kpi.saldo < 1000 then break end
-				local aiV = ST.aiVerdictById[qI.id]
-				local bolehBeli = false
-				local isBrk = F.isBreakoutValid(qI)
-				local quantStrong = qI.isBottomRebound or qI.isChartLowBounce or qI.confidence >= st.minConf or qI.zScore <= (st.maxZ - 0.25) or qI.diskonPct >= 4.0 or isBrk
-
-				if C.brainMode == "ai" and F.trim(C.apiKey) ~= "" then
-					if aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2 then
-						if aiV.signalQuality ~= "NOISE_SKIP" and (aiV.action == "BUY" or aiV.isBottom or aiV.forecast5m == "MEROKET") and aiV.confidence >= st.minConf then
-							bolehBeli = true
-						end
-					elseif quantStrong then
-						-- Fallback cerdas bila kandidat #5+ belum di-query AI atau AI sibuk: tetap pakai Quant Telemetry valid!
-						bolehBeli = true
-					end
-				else
-					bolehBeli = quantStrong
-				end
-
-				if bolehBeli then
-					local pct, score, alasan = F.decideAgenticBuy(qI, aiV, kpi)
-					if pct > 0 then
-						local rp = F.calcOrderRp(kpi, pct, (maxPos - kpi.posCount) <= 1, false, qI.sifat)
-						if rp >= 1000 then
-							local rTag = qI.sifat == "liar" and "HIGH" or (qI.sifat == "sedang" and "MED" or "LOW")
-							ST.agentThought = ("BELI %s [%s|%s] -> %d%% (%s)"):format(qI.id, qI.jenis, rTag, pct, F.formatRp(rp))
-							if F.executeBuy(qI.id, rp, alasan, false) then
-								beliBaru += 1
-								if score >= 4 and C.webhookOnTrade then
-									task.spawn(F.sendDiscord, "SMART BUY " .. qI.id .. " (" .. pct .. "%)", alasan, 16766720, {
-										{ name = "Modal Masuk", value = F.formatRp(rp) .. " (" .. pct .. "%)", inline = true },
-										{ name = "Prediksi +5m/+10m", value = ("%+.1f%% / %+.1f%%"):format(qI.forecast5m or 0, qI.forecast10m or 0), inline = true },
-										{ name = "Tier / Sektor", value = rTag .. " • " .. qI.jenis .. " (" .. score .. "/5)", inline = true },
-									})
-								end
-								acc = F.getActiveAccount(); kpi = F.computeKPIs()
-								task.wait(0.35)
+				usedSlots = kpi.tradePosCount or kpi.posCount
+				if usedSlots >= maxPos or beliBaru >= maxBuyThisScan or kpi.saldo < 1000 then break end
+				local pct, score, alasan = F.decideAgenticBuy(qI, nil, kpi)
+				if pct > 0 then
+					local rp = F.calcOrderRp(kpi, pct, (maxPos - usedSlots) <= 1, false, qI.sifat)
+					if rp >= 1000 then
+						local rTag = qI.sifat == "liar" and "HIGH" or (qI.sifat == "sedang" and "MED" or "LOW")
+						ST.agentThought = ("BELI FISIKA %s [%s|Diskon %.0f%%] -> %d%% (%s)"):format(qI.id, rTag, qI.diskonPct or 0, pct, F.formatRp(rp))
+						if F.executeBuy(qI.id, rp, alasan, false) then
+							beliBaru += 1
+							if score >= 4 and C.webhookOnTrade then
+								task.spawn(F.sendDiscord, "SMART BUY " .. qI.id .. " (" .. pct .. "%)", alasan, 16766720, {
+									{ name = "Modal Masuk", value = F.formatRp(rp) .. " (" .. pct .. "%)", inline = true },
+									{ name = "Diskon dr Normal", value = ("-%.1f%% (+10m %+.1f%%)"):format(qI.diskonPct or 0, qI.forecast10m or 0), inline = true },
+									{ name = "Tier / Sektor", value = rTag .. " • " .. qI.jenis .. " (" .. score .. "/5)", inline = true },
+								})
 							end
-						else
-							break
+							acc = F.getActiveAccount(); kpi = F.computeKPIs()
+							task.wait(0.35)
 						end
 					else
-						F.pushLog("Tunda beli " .. qI.id .. " (masih rawan DROP/SHOCK)")
+						break
 					end
+				else
+					F.pushLog("Tunda beli " .. qI.id .. " (fisika: belum cukup diskon/rawan drop)")
 				end
 			end
 			if beliBaru == 0 then
 				ST.agentThought = #kandidat > 0
-					and ("Intai %d aset baru (teratas %s %s, +5m %+.1f%%)..."):format(#kandidat, kandidat[1].id, kandidat[1].forecastTag or "", kandidat[1].forecast5m or 0)
-					or "Menunggu titik rendah grafik 12J / breakout valid..."
+					and ("Intai %d aset diskon (teratas %s -%.0f%% dr Normal)..."):format(#kandidat, kandidat[1].id, kandidat[1].diskonPct or 0)
+					or "Fisika FLOP: menunggu aset diskon di bawah Harga Normal..."
 			end
 		end
 
-		-- TAHAP 3: SMART AVERAGE-DOWN v5.7 (Rumus Target NewAvgModal + Validasi Sinkron AI 9Router + Fokus HIGH > MEDIUM)
+		-- TAHAP 3: SMART AVERAGE-DOWN v5.8 MURNI FISIKA FLOP (0ms, Tanpa AI 9Router, Fokus HIGH > MEDIUM)
 		if C.allowDca and kpi.saldo >= 1000 then
 			local avgDownList = F.evaluateAverageDown(acc, kpi)
 			local dcaDoneThisScan = 0
 			local maxDcaPerScan = beliBaru == 0 and 2 or 1
 			for _, topD in ipairs(avgDownList) do
 				if dcaDoneThisScan >= maxDcaPerScan or kpi.saldo < 1000 then break end
-				if beliBaru == 0 or topD.isOverNormal or topD.dropPct >= 20 then
-					-- Validasi Sinkron AI 9Router SEBELUM serok jika API Key terisi & verdict belum segar!
-					local aiAllow = true
-					local aiNote = "Quant"
-					if F.trim(C.apiKey) ~= "" then
-						local aiV = ST.aiVerdictById[topD.id]
-						if (not aiV) or (not aiV.jam) or (ST.currentJam - aiV.jam) > 2 then
-							if not ST.aiBusy then
-								aiV = F.fetchAiSync(topD.id, "AvgDown")
-								task.wait(0.2)
-							end
-						end
-						if aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2 then
-							local aiBlocks = aiV.signalQuality == "NOISE_SKIP"
-								or aiV.regime == "SHOCK_DOWN"
-								or aiV.forecast5m == "DROP"
-								or (aiV.next60sDir == "DROP" and (aiV.pct60s or 0) <= -0.8 and (aiV.confidence or 0) >= 62)
-								or (aiV.action == "SELL" and (aiV.confidence or 0) >= 65)
-							if aiBlocks then
-								aiAllow = false
-								F.pushLog(("Tunda Avg-Down %s — ditahan AI 9Router (%s | 60d:%s | %s)"):format(topD.id, tostring(aiV.action), tostring(aiV.next60sDir), tostring(aiV.signalQuality)))
-							else
-								aiNote = "AI:" .. tostring(aiV.action or "OK") .. " " .. tostring(aiV.next60sDir or "")
-							end
-						end
-					end
-
-					if aiAllow then
-						local rp = math.min(topD.dcaRp, math.floor(kpi.saldo * 0.90))
-						if rp >= 1000 then
-							local rTag = topD.tier == 3 and "HIGH" or (topD.tier == 2 and "MED" or "LOW")
-							local why = ("Avg-Down v5.7 [%s|%s] Modal %s -> %s (-%.1f%%) | Target %s (+%.1f%%) [%s]"):format(
-								rTag, topD.modeTag, F.formatRp(topD.avgModal), F.formatRp(topD.newAvg), topD.avgDropPct,
-								F.formatRp(topD.proj10), topD.upsidePct, aiNote
-							)
-							ST.agentThought = ("AVG-DOWN %s [%s]: %s -> %s (+%.0f%% ke TP)"):format(topD.id, rTag, F.formatRp(topD.avgModal), F.formatRp(topD.newAvg), topD.upsidePct)
-							if F.executeBuy(topD.id, rp, why, true) then
-								dcaDoneThisScan += 1
-								ST.lastDcaTick[topD.id] = ST.currentJam
-								ST.lastDcaPrice[topD.id] = topD.curPrice
-								acc = F.getActiveAccount(); kpi = F.computeKPIs()
-								task.wait(0.35)
-							end
+				if beliBaru == 0 or topD.isOverNormal or topD.dropPct >= 18 then
+					local rp = math.min(topD.dcaRp, math.floor(kpi.saldo * 0.90))
+					if rp >= 1000 then
+						local rTag = topD.tier == 3 and "HIGH" or (topD.tier == 2 and "MED" or "LOW")
+						local why = ("Fisika Avg-Down [%s|%s] Modal %s -> %s (-%.1f%%) | Target %s (+%.1f%%)"):format(
+							rTag, topD.modeTag, F.formatRp(topD.avgModal), F.formatRp(topD.newAvg), topD.avgDropPct,
+							F.formatRp(topD.proj10), topD.upsidePct
+						)
+						ST.agentThought = ("AVG-DOWN %s [%s]: %s -> %s (+%.0f%% ke Normal)"):format(topD.id, rTag, F.formatRp(topD.avgModal), F.formatRp(topD.newAvg), topD.upsidePct)
+						if F.executeBuy(topD.id, rp, why, true) then
+							dcaDoneThisScan += 1
+							ST.lastDcaTick[topD.id] = ST.currentJam
+							ST.lastDcaPrice[topD.id] = topD.curPrice
+							acc = F.getActiveAccount(); kpi = F.computeKPIs()
+							task.wait(0.35)
 						end
 					end
 				end
@@ -3290,20 +3234,34 @@ function F.handleNewsShock(top)
 	if up and pct >= st.crashPct and owned > 0 then
 		ST.pumpLockById[id] = ST.currentJam
 		F.pushLog(("Berita %s melonjak +%.1f%% -> profit langsung dikawal ketat!"):format(id, pct))
+	elseif (not up) and pct >= st.crashPct and owned > 0 then
+		-- Berita crash pada aset yang dipegang: jika masih UNTUNG BERSIH > Rp0, langsung amankan profit!
+		local _, sellP = F.getBuySellPrice(id)
+		local modal = (acc.modal and tonumber(acc.modal[id])) or 0
+		local netVal = owned * (sellP or 0) * (1 - F.getFeeRate())
+		local pnlRp = netVal - modal
+		if pnlRp > 0 then
+			F.pushLog(("Berita %s crash -%.1f%% -> amankan untung +%s seketika!"):format(id, pct, F.formatRp(pnlRp)))
+			F.executeSellUnit(id, owned, true, ("Amankan Profit Berita Crash -%.1f%%"):format(pct), true)
+		end
 	elseif (not up) and pct >= st.crashPct and owned <= 0 then
 		local meta = ST.ASET_BY_ID[id]
+		local qI = ST.analysisById[id]
 		local kpi = F.computeKPIs()
 		local maxPos = F.getMaxPositions()
-		if F.isAssetInGroup(meta, st) and kpi.posCount < maxPos then
-			local slotsLeft = math.max(1, maxPos - kpi.posCount)
-			local tier = F.getRiskTier(meta and meta.sifat)
-			local baseSnipe = tier == 3 and 22 or (tier == 2 and 14 or 8)
-			local smartSnipe = slotsLeft <= 1 and (tier == 3 and 60 or 35) or math.clamp(baseSnipe + (pct >= 12 and 4 or 0), 8, 28)
+		local usedSlots = kpi.tradePosCount or kpi.posCount
+		-- Snipe berita crash hanya jika benar-benar diskon di bawah Normal (dasar) & bukan LOW RISK biasa!
+		local disk = (qI and qI.diskonPct) or 0
+		local tier = F.getRiskTier(meta and meta.sifat)
+		if F.isAssetInGroup(meta, st) and usedSlots < maxPos and disk >= (tier == 1 and 12 or 3) then
+			local slotsLeft = math.max(1, maxPos - usedSlots)
+			local baseSnipe = tier == 3 and 22 or (tier == 2 and 14 or 5)
+			local smartSnipe = slotsLeft <= 1 and (tier == 3 and 60 or 35) or math.clamp(baseSnipe + (pct >= 12 and 4 or 0), 5, 28)
 			local snipePct = C.sizingMode == "agentic" and smartSnipe or C.orderPct
 			local rp = F.calcOrderRp(kpi, snipePct, slotsLeft <= 1, false, meta and meta.sifat)
 			if rp >= 1000 then
-				ST.agentThought = ("Berita %s anjlok -%.1f%% -> sambar %d%%!"):format(id, pct, snipePct)
-				F.executeBuy(id, rp, ("Tangkap berita anjlok -%.1f%% (%d%%)"):format(pct, snipePct), false)
+				ST.agentThought = ("Berita %s anjlok -%.1f%% (Diskon %.0f%%) -> sambar %d%%!"):format(id, pct, disk, snipePct)
+				F.executeBuy(id, rp, ("Fisika Snipe Crash -%.1f%% (Diskon %.0f%%)"):format(pct, disk), false)
 			end
 		end
 	end
@@ -4731,9 +4689,9 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] Smart Avg-Down v5.7 + PlayerGui + Eco Web Sync + Auto-Exec Permanen loaded!")
-F.pushLog("Terminal v5.7 aktif — Smart Avg-Down (HIGH>MED) + Eco Web + Auto-Exec siap...")
-F.notify("FLOP Smart AI v5.7", "Aktif! Smart Avg-Down v5.7 + Fokus HIGH/MED + Auto-Exec siap.", 4)
+print("[FlopAI] Pure FLOP Physics Auto-Trade v5.8 (0ms Fisika + Fast Compound + Smart Avg-Down + Eco Web) loaded!")
+F.pushLog("Terminal v5.8 aktif — Auto-Trade 100% Fisika FLOP (AI 9Router khusus manual) siap...")
+F.notify("FLOP Smart AI v5.8", "Aktif! Auto-Trade 100% Fisika FLOP + Fast Compound + Anti-Minus.", 4)
 
 -- Timer 60d berbasis RunService.Heartbeat (anti-beku, 0 Tween, 0.5d throttle, otomatis putus saat close)
 do
