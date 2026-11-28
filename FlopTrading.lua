@@ -66,11 +66,12 @@ local C = {
 	brainMode         = "fast",        -- "fast" (Otomatis Cepat) | "ai" (Pakai AI 9Router)
 	stylePreset       = "sultan",      -- "aman" | "seimbang" | "sultan"
 	assetGroup        = "cepat",       -- "semua" | "kripto" | "saham" | "cepat"
+	sizingMode        = "agentic",     -- "agentic" (otomatis 25/50/75/100%) | "manual"
 
 	-- Target Untung & Modal (Mendukung shorthand: 500JT, 500M, 1T, atau 0 = pakai %)
 	minProfitRp       = 500000000000,  -- 500 Miliar (500M) -> mulai cek Smart Hold/Drop
 	maxProfitRp       = 1000000000000, -- 1 Triliun (1T)    -> target panen penuh
-	orderPct          = 35,            -- Modal per beli (% dari saldo FLOP)
+	orderPct          = 50,            -- Modal manual (% saldo, bisa sampai 100% ALL-IN)
 	takeProfitPct     = 12,            -- Dipakai jika Min Untung Rp = 0
 	stopLossPct       = 7,             -- Batas rugi keras (%)
 	maxPositions      = 4,             -- Maksimal aset dipegang bersamaan
@@ -196,6 +197,9 @@ local ST = {
 	sessionStartNet  = nil,
 	sessionWins      = 0,
 	sessionLosses    = 0,
+	winStreak        = 0,
+	lossStreak       = 0,
+	agentThought     = "Agen siap menilai peluang (25% / 50% / 75% / 100%)...",
 	lastKnownRank    = nil,
 	lastReportTs     = os.time(),
 	reconnectArmed   = false,
@@ -214,6 +218,7 @@ local UI = {
 	brainBtns  = {},
 	styleBtns  = {},
 	groupBtns  = {},
+	sizeBtns   = {},
 	numBoxes   = {},
 	rpBoxes    = {},
 	toggles    = {},
@@ -409,10 +414,11 @@ end
 function F.loadConfig()
 	local sv = F.loadJson(CONFIG_FILE)
 	if type(sv) ~= "table" then return end
-	for _, k in ipairs({ "baseUrl", "apiKey", "webhookUrl", "webhookName", "reconnectSource", "brainMode", "stylePreset", "assetGroup" }) do
+	for _, k in ipairs({ "baseUrl", "apiKey", "webhookUrl", "webhookName", "reconnectSource", "brainMode", "stylePreset", "assetGroup", "sizingMode" }) do
 		if type(sv[k]) == "string" and (k == "apiKey" or sv[k] ~= "") then C[k] = sv[k] end
 	end
 	if C.brainMode ~= "fast" and C.brainMode ~= "ai" then C.brainMode = "fast" end
+	if C.sizingMode ~= "agentic" and C.sizingMode ~= "manual" then C.sizingMode = "agentic" end
 	if not STYLES[C.stylePreset] then C.stylePreset = "sultan" end
 	if C.assetGroup ~= "semua" and C.assetGroup ~= "kripto" and C.assetGroup ~= "saham" and C.assetGroup ~= "cepat" then C.assetGroup = "cepat" end
 	if type(sv.models) == "table" and #sv.models > 0 then C.models = sv.models end
@@ -423,7 +429,7 @@ function F.loadConfig()
 	local bounds = {
 		reportIntervalMin = { 0, 120 }, paperStartRp = { 1000, 1e16 },
 		minProfitRp = { 0, 1e16 }, maxProfitRp = { 0, 1e16 },
-		orderPct = { 5, 95 }, takeProfitPct = { 2, 200 }, stopLossPct = { 2, 60 },
+		orderPct = { 5, 100 }, takeProfitPct = { 2, 200 }, stopLossPct = { 2, 60 },
 		maxPositions = { 1, 10 }, autoTopUpAmountRp = { 1000, 1e16 }, glassBlur = { 0, 20 },
 	}
 	for k, b in pairs(bounds) do
@@ -1145,7 +1151,11 @@ function F.executeSellUnit(id, qtySell, isAll, reasonText)
 		if err then F.pushLog(("Gagal jual %s: %s"):format(id, err)); return false, err end
 	end
 
-	if untungRp >= 0 then ST.sessionWins += 1 else ST.sessionLosses += 1 end
+	if untungRp >= 0 then
+		ST.sessionWins += 1; ST.winStreak += 1; ST.lossStreak = 0
+	else
+		ST.sessionLosses += 1; ST.lossStreak += 1; ST.winStreak = 0
+	end
 	ST.lastTradeTick[id] = ST.currentJam
 	if isAll then
 		ST.peakPnlById[id] = nil; ST.peakRpById[id] = nil; ST.entryTickById[id] = nil
@@ -1197,12 +1207,80 @@ function F.isAssetInGroup(a, st)
 	return st.allowLiar or a.sifat ~= "liar"
 end
 
-function F.calcOrderRp(kpi, useEmergencyCash)
+-- Skor Validitas Agentic (0..5 bukti) -> otomatis tentukan 25% / 50% / 75% / 100% ALL-IN
+function F.scoreBuyConviction(qI, aiV)
+	if not qI then return 0, "Data belum siap" end
+	local score, notes = 0, {}
+	if qI.diskonPct >= 6.0 or qI.zScore <= -1.1 then
+		score += 1
+		table.insert(notes, ("diskon %.0f%%"):format(math.max(0, qI.diskonPct)))
+	end
+	if (qI.chg1t >= -1.2 and qI.rsi <= 44) or qI.chg1t > 0.35 then
+		score += 1
+		table.insert(notes, qI.chg1t > 0.35 and "mulai mantul" or "jenuh jual")
+	end
+	if qI.winrate >= 54 or qI.confidence >= 70 then
+		score += 1
+		table.insert(notes, ("yakin %d%%"):format(qI.confidence))
+	end
+	if (qI.expectedEdge or 0) >= 3.0 and (FAST_ASSETS[qI.id] or (qI.expectedEdge or 0) >= 5.0) then
+		score += 1
+		table.insert(notes, "gerak kencang")
+	end
+	if aiV and aiV.jam == ST.currentJam then
+		if aiV.action == "BUY" and aiV.confidence >= 70 then
+			score += 1
+			table.insert(notes, "AI setuju")
+		end
+	elseif (qI.direction == "NAIK" and qI.confidence >= 74) or (qI.newsText and qI.newsText:sub(1, 1) == "-") then
+		score += 1
+		table.insert(notes, (qI.newsText and qI.newsText:sub(1, 1) == "-") and "berita anjlok" or "tren naik")
+	end
+	return score, (#notes > 0 and table.concat(notes, ", ") or "sinyal awal")
+end
+
+function F.decideAgenticBuy(qI, aiV)
+	local score, summary = F.scoreBuyConviction(qI, aiV)
+	if C.sizingMode == "manual" then
+		local pct = math.clamp(math.floor(C.orderPct or 50), 5, 100)
+		return pct, score, ("Manual %d%% (%d/5: %s)"):format(pct, score, summary)
+	end
+
+	-- Mode Agentic Smart: fleksibel memilih 25% / 50% / 75% / 100% sesuai bukti valid
+	local pct = 25
+	if score >= 5 or (score == 4 and qI.diskonPct >= 11 and ST.winStreak >= 2) then
+		pct = 100
+	elseif score >= 4 then
+		pct = 75
+	elseif score >= 3 then
+		pct = 50
+	end
+
+	-- Adaptasi risiko agen: jika baru rugi >= 2x beruntun, tahan porsi maks 50% sampai menang lagi
+	local riskNote = ""
+	if ST.lossStreak >= 2 and pct > 50 then
+		pct = 50
+		riskNote = " [rem risiko]"
+	end
+
+	-- Jika mode AI aktif tapi AI ragu/HOLD pada kandidat 75%-100%, agen turunkan porsi
+	if C.brainMode == "ai" and aiV and aiV.jam == ST.currentJam and aiV.action ~= "BUY" and pct > 25 then
+		pct = 25
+		riskNote = " [AI hati-hati]"
+	end
+
+	local label = pct == 100 and "ALL-IN 100%" or (pct .. "%")
+	return pct, score, ("Agentic %s (%d/5: %s)%s"):format(label, score, summary, riskNote)
+end
+
+function F.calcOrderRp(kpi, pctOverride, allowFullAllIn)
 	local minO = (ST.PasarData and ST.PasarData.MIN_ORDER) or 1000
-	local cadangan = useEmergencyCash and 0 or (kpi.totalVal * 0.12)
+	local pct = math.clamp(tonumber(pctOverride) or C.orderPct or 50, 5, 100)
+	local noReserve = allowFullAllIn or pct >= 75
+	local cadangan = noReserve and 0 or (kpi.totalVal * 0.10)
 	local siapPakai = math.max(0, math.floor(kpi.saldo - cadangan))
 	if siapPakai < minO then return 0 end
-	local nominal = math.floor(siapPakai * (C.orderPct / 100))
+	local nominal = pct >= 100 and siapPakai or math.floor(siapPakai * (pct / 100))
 	return math.max(minO, math.min(siapPakai, nominal))
 end
 
@@ -1319,9 +1397,9 @@ function F.runAutoTrade(isManualTrigger)
 						task.wait(0.35)
 					elseif st.useDca and not ST.dcaDoneById[id] and pnlPct <= -4.5 and fwd == "NAIK" and qI and qI.zScore <= -1.1 then
 						local kpiNow = F.computeKPIs()
-						local dcaRp = F.calcOrderRp(kpiNow, true)
+						local dcaRp = F.calcOrderRp(kpiNow, 25, true)
 						if dcaRp >= 1000 then
-							F.executeBuy(id, math.floor(dcaRp * 0.65), "Beli tambahan saat diskon dalam", true)
+							F.executeBuy(id, dcaRp, "Beli tambahan saat diskon dalam", true)
 							task.wait(0.35)
 						end
 					end
@@ -1341,9 +1419,7 @@ function F.runAutoTrade(isManualTrigger)
 			end
 		end
 
-		if kpi.posCount >= C.maxPositions then return end
-
-		-- 3. AUTO BUY ASET YANG BELUM DIBELI
+		-- 3. AGENTIC AUTO BUY (OTOMATIS PILIH 25% / 50% / 75% / 100% ALL-IN ATAU MANUAL %)
 		local kandidat = F.getBestBuyCandidates(acc, st)
 		if C.brainMode == "ai" and F.trim(C.apiKey) ~= "" then
 			for i = 1, math.min(2, #kandidat) do
@@ -1356,30 +1432,63 @@ function F.runAutoTrade(isManualTrigger)
 			end
 		end
 
+		-- Agentic Rebalance: jika ada Jackpot 5/5 tapi slot penuh atau kas tipis, lepas 1 posisi lemah/datar
+		if C.sizingMode == "agentic" and #kandidat > 0 then
+			local topPct, topScore = F.decideAgenticBuy(kandidat[1], ST.aiVerdictById[kandidat[1].id])
+			if topScore >= 5 and topPct >= 75 and (kpi.posCount >= C.maxPositions or kpi.saldo < kpi.totalVal * 0.2) then
+				for oid, oqty in pairs(acc.aset or {}) do
+					if type(oqty) == "number" and oqty > 0 then
+						local _, osp = F.getBuySellPrice(oid)
+						local omod = (acc.modal and acc.modal[oid]) or 0
+						local opnl = omod > 0 and (((oqty * (osp or 0) * (1 - fee)) / omod - 1) * 100) or 0
+						local ofwd = F.predictForward(oid)
+						if opnl >= -1.5 and opnl <= 2.0 and ofwd ~= "NAIK" then
+							ST.agentThought = ("Rebalance: lepas %s (datar) demi Jackpot %s 5/5!"):format(oid, kandidat[1].id)
+							F.executeSellUnit(oid, oqty, true, "Agentic Rebalance -> Jackpot " .. kandidat[1].id)
+							task.wait(0.35)
+							kpi = F.computeKPIs()
+							break
+						end
+					end
+				end
+			end
+		end
+
+		if kpi.posCount >= C.maxPositions then return end
+
 		local beliBaru = 0
 		for _, qI in ipairs(kandidat) do
 			if kpi.posCount >= C.maxPositions or beliBaru >= 2 then break end
-			local bolehBeli, alasan = false, ""
+			local aiV = ST.aiVerdictById[qI.id]
+			local bolehBeli = false
 
 			if C.brainMode == "ai" and F.trim(C.apiKey) ~= "" then
-				local aiV = ST.aiVerdictById[qI.id]
 				if aiV and aiV.jam == ST.currentJam and aiV.action == "BUY" and aiV.confidence >= st.minConf then
 					bolehBeli = true
-					alasan = ("AI 9Router %d%%: %s"):format(aiV.confidence, aiV.reason:sub(1, 34))
 				end
 			else
 				if qI.confidence >= st.minConf or qI.zScore <= (st.maxZ - 0.3) or qI.diskonPct >= 5.0 then
 					bolehBeli = true
-					alasan = qI.diskonPct >= 3 and ("Diskon " .. string.format("%.1f%%", qI.diskonPct)) or ("Sinyal naik " .. qI.confidence .. "%")
 				end
 			end
 
 			if bolehBeli then
-				local rp = F.calcOrderRp(kpi, false)
+				local pct, score, alasan = F.decideAgenticBuy(qI, aiV)
+				local rp = F.calcOrderRp(kpi, pct, pct >= 75)
 				if rp >= 1000 then
+					ST.agentThought = ("%s valid %d/5 -> pasang %d%% (%s)"):format(qI.id, score, pct, F.formatRp(rp))
 					if F.executeBuy(qI.id, rp, alasan, false) then
 						beliBaru += 1
+						if pct >= 75 and C.webhookOnTrade then
+							local head = pct >= 100 and ("JACKPOT ALL-IN 100%: " .. qI.id) or ("HIGH-CONVICTION " .. pct .. "%: " .. qI.id)
+							task.spawn(F.sendDiscord, head, alasan, 16766720, {
+								{ name = "Modal Masuk", value = F.formatRp(rp) .. " (" .. pct .. "%)", inline = true },
+								{ name = "Skor Valid", value = score .. "/5", inline = true },
+								{ name = "Diskon Normal", value = string.format("%.1f%%", math.max(0, qI.diskonPct)), inline = true },
+							})
+						end
 						kpi = F.computeKPIs()
+						if pct >= 100 then break end
 						task.wait(0.35)
 					end
 				else
@@ -1410,9 +1519,11 @@ function F.handleNewsShock(top)
 		local meta = ST.ASET_BY_ID[id]
 		local kpi = F.computeKPIs()
 		if F.isAssetInGroup(meta, st) and kpi.posCount < C.maxPositions then
-			local rp = F.calcOrderRp(kpi, true)
+			local snipePct = C.sizingMode == "agentic" and (pct >= 12 and 100 or 75) or C.orderPct
+			local rp = F.calcOrderRp(kpi, snipePct, true)
 			if rp >= 1000 then
-				F.executeBuy(id, rp, ("Tangkap berita anjlok -%.1f%%"):format(pct), false)
+				ST.agentThought = ("Berita %s anjlok -%.1f%% -> sambar %d%%!"):format(id, pct, snipePct)
+				F.executeBuy(id, rp, ("Tangkap berita anjlok -%.1f%% (%d%%)"):format(pct, snipePct), false)
 			end
 		end
 	end
@@ -1496,6 +1607,11 @@ function F.syncControls()
 	for gk, b in pairs(UI.groupBtns) do
 		local on = (C.assetGroup == gk)
 		b.BackgroundColor3 = on and T.Amber or T.CardSoft; b.TextColor3 = on and T.Ink or T.Text
+	end
+	for key, b in pairs(UI.sizeBtns) do
+		local on = (key == "agentic" and C.sizingMode == "agentic") or (C.sizingMode == "manual" and key == tostring(C.orderPct))
+		b.BackgroundColor3 = on and (key == "agentic" and T.Purple or T.Lime) or T.CardSoft
+		b.TextColor3 = on and (key == "agentic" and Color3.new(1, 1, 1) or T.Ink) or T.Text
 	end
 	if UI.paperBadge then UI.paperBadge.Visible = C.paperTrade end
 end
@@ -1692,6 +1808,28 @@ function F.buildAutoPage(pAuto)
 		UI.styleBtns[sk] = b
 	end
 
+	-- Modal Beli Agentic Smart (25/50/75/100%) atau Manual %
+	ord += 1
+	New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Purple, Text = "MODAL BELI (AGENTIC OTOMATIS / PILIH MANUAL %):", Parent = sc })
+	ord += 1
+	local szRow = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, Parent = sc })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 3), Parent = szRow })
+	for _, sd in ipairs({ { id = "agentic", lbl = "Agentic", w = 0.28 }, { id = "25", lbl = "25%", w = 0.18 }, { id = "50", lbl = "50%", w = 0.18 }, { id = "75", lbl = "75%", w = 0.18 }, { id = "100", lbl = "100%", w = 0.18 } }) do
+		local b = New("TextButton", { Size = UDim2.new(sd.w, -3, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Text, Text = sd.lbl, Parent = szRow }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+		b.MouseButton1Click:Connect(function()
+			if sd.id == "agentic" then
+				C.sizingMode = "agentic"
+				F.pushLog("Modal Beli -> Agentic Smart (otomatis 25/50/75/100% sesuai validitas)")
+			else
+				C.sizingMode = "manual"
+				C.orderPct = tonumber(sd.id) or 50
+				F.pushLog("Modal Beli -> Manual " .. C.orderPct .. "%")
+			end
+			F.saveConfig(); F.syncControls(); F.refreshAllUI()
+		end)
+		UI.sizeBtns[sd.id] = b
+	end
+
 	-- Target Untung Rupiah (500M - 1T) & Pengaturan Sederhana
 	ord += 1
 	New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "TARGET UNTUNG SMART (ketik 500M, 1T, 50JT, atau 0 = pakai %):", Parent = sc })
@@ -1722,13 +1860,19 @@ function F.buildAutoPage(pAuto)
 		UI.numBoxes[key] = tb
 		tb.FocusLost:Connect(function()
 			local n = tonumber(tb.Text)
-			if n then C[key] = math.clamp(n, lo, hi); tb.Text = tostring(C[key]); F.saveConfig() else tb.Text = tostring(C[key]) end
+			if n then
+				C[key] = math.clamp(n, lo, hi); tb.Text = tostring(C[key])
+				if key == "orderPct" then C.sizingMode = "manual"; F.syncControls() end
+				F.saveConfig()
+			else
+				tb.Text = tostring(C[key])
+			end
 		end)
 	end
 
 	addRpBox("Mulai Cek Smart Hold/Drop (cth 500M)", "minProfitRp")
 	addRpBox("Target Panen Penuh (cth 1T)", "maxProfitRp")
-	addNum("Modal per Beli (% dari Saldo FLOP)", "orderPct", 5, 95)
+	addNum("Modal Manual Custom (% Saldo, maks 100)", "orderPct", 5, 100)
 	addNum("Target Untung % (jika Min Rp = 0)", "takeProfitPct", 2, 200)
 	addNum("Batas Rugi / Stop Loss (%)", "stopLossPct", 2, 60)
 	addNum("Maksimal Aset Dipegang Sekaligus", "maxPositions", 1, 10)
@@ -2187,16 +2331,17 @@ function F.refreshAllUI()
 		F.maskOr(F.formatRp(ri.top10Gap)), ri.top1Name, F.maskOr(F.formatRp(ri.top1Gap))
 	)
 
-	local monLines = {}
+	local monLines = { "AGEN: " .. tostring(ST.agentThought) }
 	for id, msg in pairs(ST.smartStatusById) do
-		if #monLines < 2 then table.insert(monLines, "• " .. id .. ": " .. msg) end
+		if #monLines < 3 then table.insert(monLines, "• " .. id .. ": " .. msg) end
 	end
 	local topCands = F.getBestBuyCandidates(acc, F.getStyle())
 	local inc = {}
-	for i = 1, math.min(3, #topCands) do
-		inc[#inc + 1] = ("%s (diskon %.0f%%)"):format(topCands[i].id, math.max(0, topCands[i].diskonPct))
+	for i = 1, math.min(2, #topCands) do
+		local cPct, cScore = F.decideAgenticBuy(topCands[i], ST.aiVerdictById[topCands[i].id])
+		inc[#inc + 1] = ("%s (%d/5 -> %d%%)"):format(topCands[i].id, cScore, cPct)
 	end
-	table.insert(monLines, "Incaran Beli: " .. (#inc > 0 and table.concat(inc, ", ") or "Menunggu harga diskon..."))
+	table.insert(monLines, "Incaran: " .. (#inc > 0 and table.concat(inc, " | ") or "Menunggu sinyal valid..."))
 	UI.smartMonitorLbl.Text = table.concat(monLines, "\n")
 	UI.logBox.Text = #ST.activityLogs > 0 and table.concat(ST.activityLogs, "\n", 1, math.min(12, #ST.activityLogs)) or "Bot siap! Nyalakan SMART AUTO-TRADE di kiri."
 
