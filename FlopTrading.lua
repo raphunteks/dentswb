@@ -1,6 +1,9 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v5.8 — PURE FLOP PHYSICS AUTO-TRADE + FAST COMPOUND)
+--  FlopTradingAI_Standalone.lua (v5.9 — SYNCED 12H CHART + PURE FLOP PHYSICS AUTO-TRADE)
 --  Glassmorphism FLOP Trading Terminal (4 Tab Sederhana)
+--  + Synced 12H Market Chart & Range Physics v5.9: Skala Y grafik murni hi12..lo12
+--    (sinkron 100% FlopApp.lua, Tertinggi/Terendah real, garis Normal/Modal anti-gepeng)
+--    + Anti-Beli-Pucuk-12J (rangePos<=0.48), Anti-Koin-Mati (span12>=1%), & Peak-12J Harvest
 --  + Pure FLOP Physics Engine v5.8: Auto-Trade 100% rumus fisika FLOP
 --    (0ms, AI 9Router dinonaktifkan dari Auto-Trade, tetap aktif utk tombol manual!)
 --    Wajib diskon di bawah Harga Normal (dasar) + Fast Compound TP (OR % & Normal-Cross)
@@ -1187,7 +1190,7 @@ function F.pushWebSnapshot()
 		bot = {
 			autoTrade = C.autoTrade, paperTrade = C.paperTrade, noSellAtLoss = C.noSellAtLoss,
 			stylePreset = C.stylePreset, sisaDetik = F.getSisaDetik(), currentJam = ST.currentJam,
-			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v5.8",
+			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v5.9",
 		},
 		holdings = holdings, market = market, history = history, news = news, sultanBoard = sultan,
 		hermes = {
@@ -2700,20 +2703,27 @@ function F.scoreBuyConviction(qI, aiV)
 		score += 1
 		table.insert(notes, (qI.newsText and qI.newsText:sub(1, 1) == "-") and "berita anjlok" or "tren naik")
 	end
-	-- Quant Telemetry v5.3 + Hermes Learner Adjustments:
+	-- Quant Telemetry v5.3 + Pure FLOP Physics v5.9:
 	local qs = qI.qs or {}
 	if (qs.distS1Pct or 99) <= 2.0 and (qI.regime == "MEAN_REVERT" or qI.isBottomRebound or qI.isChartLowBounce) then
 		score += 1
 		table.insert(notes, "dekat S1")
 	end
+	if (qI.rangePos or 0.5) <= 0.35 and (qI.diskonPct or 0) >= 5.0 then
+		score += 1
+		table.insert(notes, "dasar 12J+diskon")
+	end
 	if ST.marketBreadth.regime == "BEAR_CRASH" and not (qI.isBottomRebound and (qI.diskonPct or 0) >= 10) then
 		score -= 1
 		table.insert(notes, "pasar BEAR")
 	end
-	local trustPen = F.getRegimeTrustPenalty(qI.regime)
-	if trustPen < 0 then
-		score += trustPen
-		table.insert(notes, "Hermes hati2")
+	-- Penalti Hermes hanya berlaku jika memakai AI manual (aiV ~= nil), tidak menghambat Auto-Trade Pure Physics
+	if aiV then
+		local trustPen = F.getRegimeTrustPenalty(qI.regime)
+		if trustPen < 0 then
+			score += trustPen
+			table.insert(notes, "Hermes hati2")
+		end
 	end
 	score = math.clamp(score, 0, 5)
 	return score, (#notes > 0 and table.concat(notes, ", ") or "sinyal awal")
@@ -2811,8 +2821,8 @@ function F.calcOrderRp(kpi, pctOverride, allowFullAllIn, isDca, assetSifat)
 	return math.max(minO, math.min(saldoTunai, nominal))
 end
 
--- Scan aset BARU lintas Kripto/Saham/Global (v5.8 PURE FLOP PHYSICS):
--- WAJIB DISKON DI BAWAH HARGA NORMAL (dasar) agar gravitasi tarik FLOP 100% memihak naik (ANTI-BELI PUCUK / ANTI-MINUS)!
+-- Scan aset BARU lintas Kripto/Saham/Global (v5.9 PURE FLOP PHYSICS + ANTI-BELI-PUCUK-12J):
+-- WAJIB DISKON DI BAWAH HARGA NORMAL (dasar) + POSISI PARUH BAWAH GRAFIK 12J + RENTANG HIDUP (lewat fee 0.3%)!
 function F.getBestBuyCandidates(acc, st)
 	local out = {}
 	local secOwned = { Kripto = 0, Saham = 0, Global = 0 }
@@ -2832,34 +2842,46 @@ function F.getBestBuyCandidates(acc, st)
 			if owned <= 0 and cooled and qI and not qI.isFallingKnife and qI.regime ~= "SHOCK_DOWN" then
 				local tier = F.getRiskTier(a.sifat)
 				local disk = tonumber(qI.diskonPct) or 0
+				local rPos = tonumber(qI.rangePos) or 0.5
+				local span12Pct = (qI.lo12 and qI.lo12 > 0) and ((qI.hi12 / qI.lo12 - 1) * 100) or 0
 				local hasBadNews = (qI.newsText and qI.newsText:sub(1, 1) == "-")
 				local braking = (qI.accel or 0) >= -0.15 or (qI.chg1t or 0) >= -0.45 or (qI.rsi or 50) <= 38 or qI.isBottomRebound
-				-- ATURAN BESI FISIKA FLOP: Hanya beli saat harga NYATA di bawah dasar (diskon > 0) & mulai mengerem/mantul!
-				if tier == 3 then
-					if braking and (disk >= 5.5 or (hasBadNews and disk >= 3.0) or (qI.isBottomRebound and disk >= 4.0)) then
-						table.insert(out, qI)
-					end
-				elseif tier == 2 then
-					if braking and (disk >= 4.5 or (hasBadNews and disk >= 3.0) or (qI.isBottomRebound and disk >= 3.5)) then
-						table.insert(out, qI)
-					end
-				else
-					-- LOW RISK diminimalisir: wajib diskon ekstrem >= 12% di bawah dasar!
-					if braking and disk >= 12.0 and qI.isBottomRebound then
-						table.insert(out, qI)
+				-- Anti-Beli-Pucuk-12J: jangan beli saat harga di puncak lokal 12 jam (walau diskon dari dasar!)
+				local inBuyZone12h = (rPos <= 0.48) or (disk >= 18.0 and rPos <= 0.62) or (hasBadNews and rPos <= 0.55)
+				-- Anti-Koin-Mati: pastikan rentang 12J cukup hidup (>1%) melewati fee jual 0.3% (kecuali diskon dalam >=12% / berita)
+				local alive12h = (span12Pct >= 1.0) or (disk >= 12.0) or hasBadNews
+				-- ATURAN BESI FISIKA FLOP: Diskon di bawah dasar + paruh bawah 12J + mulai mengerem/mantul!
+				if braking and inBuyZone12h and alive12h then
+					if tier == 3 then
+						if disk >= 5.5 or (hasBadNews and disk >= 3.0) or (qI.isBottomRebound and disk >= 4.0) then
+							table.insert(out, qI)
+						end
+					elseif tier == 2 then
+						if disk >= 4.5 or (hasBadNews and disk >= 3.0) or (qI.isBottomRebound and disk >= 3.5) then
+							table.insert(out, qI)
+						end
+					else
+						-- LOW RISK diminimalisir: wajib diskon ekstrem >= 12% di bawah dasar & di dasar 12J!
+						if disk >= 12.0 and qI.isBottomRebound then
+							table.insert(out, qI)
+						end
 					end
 				end
 			end
 		end
 	end
 	table.sort(out, function(a, b)
-		-- PRIORITAS MUTLAK #1: Tier Risiko HIGH (120) > MEDIUM (80) > LOW (40) + Diskon Fisika dari Harga Normal (dasar)!
+		-- PRIORITAS MUTLAK #1: Tier HIGH > MED > LOW + Diskon dari Normal + Dekat Terendah 12J + Rentang 12J Aktif!
 		local ta, tb = F.getRiskTier(a.sifat), F.getRiskTier(b.sifat)
 		local sa, sb = secOwned[a.jenis] or 0, secOwned[b.jenis] or 0
 		local divA = sa == 0 and 8 or (sa >= 3 and -6 or 0)
 		local divB = sb == 0 and 8 or (sb >= 3 and -6 or 0)
-		local ba = (ta * 40) + math.min(45, (a.diskonPct or 0) * 2.2) + (a.isBottomRebound and 18 or 0) + divA + (a.score or 0) * 0.15
-		local bb = (tb * 40) + math.min(45, (b.diskonPct or 0) * 2.2) + (b.isBottomRebound and 18 or 0) + divB + (b.score or 0) * 0.15
+		local spA = (a.lo12 and a.lo12 > 0) and ((a.hi12 / a.lo12 - 1) * 100) or 0
+		local spB = (b.lo12 and b.lo12 > 0) and ((b.hi12 / b.lo12 - 1) * 100) or 0
+		local lowA = (1 - math.clamp(a.rangePos or 0.5, 0, 1)) * 24 + math.min(14, spA * 1.8)
+		local lowB = (1 - math.clamp(b.rangePos or 0.5, 0, 1)) * 24 + math.min(14, spB * 1.8)
+		local ba = (ta * 40) + math.min(45, (a.diskonPct or 0) * 2.2) + lowA + (a.isBottomRebound and 16 or 0) + divA + (a.score or 0) * 0.15
+		local bb = (tb * 40) + math.min(45, (b.diskonPct or 0) * 2.2) + lowB + (b.isBottomRebound and 16 or 0) + divB + (b.score or 0) * 0.15
 		return ba > bb
 	end)
 	return out
@@ -2927,7 +2949,8 @@ function F.evaluateAverageDown(acc, kpi)
 						end
 					end
 
-					if triggerOk and readyBounce and (cooled or fellAgain) then
+					local dcaZoneOk = ((qI.rangePos or 0.5) <= 0.55) or (dropFromAvgPct >= 25)
+					if triggerOk and readyBounce and dcaZoneOk and (cooled or fellAgain) then
 						-- Batas konsentrasi total per aset (termasuk modal lama!) agar tidak ALL-IN 1 koin nyangkut
 						local maxEqCapPct = tier == 3 and 0.35 or (tier == 2 and 0.24 or 0.09)
 						local curVal = qty * (sellP or curP)
@@ -3033,15 +3056,21 @@ function F.runAutoTrade(isManualTrigger)
 					local jarakTurun = (ST.pumpLockById[id] and (ST.currentJam - ST.pumpLockById[id]) <= 3) and 1.1 or 1.8
 					local peakPct = ST.peakPnlById[id]
 
-					-- Physics Normal-Cross Fast Compound: jika sudah untung bersih >= +4.5% DAN harga sudah menembus di atas Normal (gravitasi mulai menarik turun!)
+					-- Physics Normal-Cross Fast Compound: untung bersih >= +4.5% saat tembus Normal / zona atas 12J
 					local overNormalHarvest = pnlRp > 0 and pnlPct >= 4.5 and (
 						(curDasar > 0 and curPrice >= curDasar * 1.015)
 						or (qI and (qI.rangePos or 0) >= 0.72)
 					) and (fwd == "DROP" or (qI and (qI.chg1t or 0) <= -0.25) or peakPct >= (pnlPct + 1.2))
 
+					-- Peak-12J Range Harvest v5.9: di suasana Lesu/sideways, panen cepat untung bersih >= +1.5% (lewat fee 0.3%) saat menyentuh Tertinggi 12J & mulai berbalik!
+					local peak12hHarvest = pnlRp > 0 and pnlPct >= 1.5
+						and qI and (qI.rangePos or 0) >= 0.85
+						and (fwd == "DROP" or (qI.chg1t or 0) <= -0.15 or peakPct >= (pnlPct + 0.8))
+
 					-- Deteksi DROP JAUH (Pure Physics Big Drop Protection): langsung kunci untung sebelum berbalik rugi!
 					local isBigDropWarning = pnlRp > 0 and (
 						overNormalHarvest
+						or peak12hHarvest
 						or (fwd == "DROP" and qI and ((qI.rangePos or 0) >= 0.76 or (qI.forecast5m or 0) <= -1.8 or (qI.chg1t or 0) <= -1.0))
 					)
 
@@ -3067,11 +3096,13 @@ function F.runAutoTrade(isManualTrigger)
 							ST.smartStatusById[id] = ("Untung +%s (%+.1f%%) • %s -> TAHAN UNLIMITED!"):format(F.formatRp(pnlRp), pnlPct, fwd)
 						end
 					elseif isBigDropWarning then
-						-- Kunci untung lebih awal saat tembus Normal / sebelum DROP JAUH agar modal cepat berputar!
+						-- Kunci untung lebih awal saat tembus Normal / puncak 12J sebelum DROP agar modal cepat berputar!
 						shouldSell = true
 						sellWhy = overNormalHarvest
 							and ("Fast Compound +%s (%+.1f%% di atas Normal/Puncak)"):format(F.formatRp(pnlRp), pnlPct)
-							or ("Kunci Untung +%s SEBELUM DROP JAUH (+5m: %+.1f%%)"):format(F.formatRp(pnlRp), qI and qI.forecast5m or 0)
+							or (peak12hHarvest
+								and ("Panen Puncak 12J +%s (%+.1f%%, range %.0f%%)"):format(F.formatRp(pnlRp), pnlPct, (qI and qI.rangePos or 0) * 100)
+								or ("Kunci Untung +%s SEBELUM DROP JAUH (+5m: %+.1f%%)"):format(F.formatRp(pnlRp), qI and qI.forecast5m or 0))
 					elseif (not C.noSellAtLoss) and pnlPct <= -C.stopLossPct then
 						shouldSell = true
 						sellWhy = ("Batas Rugi (%.1f%% / %s)"):format(pnlPct, F.formatRp(pnlRp))
@@ -3446,11 +3477,11 @@ function F.buildMarketPage(pMarket)
 	UI.detPrice    = New("TextLabel", { Position = UDim2.fromOffset(0, 18), Size = UDim2.new(0.78, 0, 0, 15), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Green, Text = "Memuat...", Parent = detHead })
 	UI.detRiskPill = New("TextLabel", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 2), Size = UDim2.fromOffset(88, 18), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Amber, Text = "CEPAT", Parent = detHead }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 
-	local chartCard = New("Frame", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 92), BackgroundColor3 = Color3.fromRGB(13, 17, 30), BackgroundTransparency = 0.12, BorderSizePixel = 0, ClipsDescendants = true, Parent = detScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 10) }), New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.78 }) })
-	UI.chartCanvas = New("Frame", { Position = UDim2.fromOffset(8, 14), Size = UDim2.new(1, -16, 1, -28), BackgroundTransparency = 1, Parent = chartCard })
-	UI.chartHiLbl  = New("TextLabel", { Position = UDim2.fromOffset(8, 2), Size = UDim2.new(0.55, 0, 0, 12), BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Tertinggi: -", Parent = chartCard })
-	New("TextLabel", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 2), Size = UDim2.new(0.45, 0, 0, 12), BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = T.Cyan, Text = "Biru=Normal • Kuning=Modal", Parent = chartCard })
-	UI.chartLoLbl  = New("TextLabel", { Position = UDim2.new(0, 8, 1, -13), Size = UDim2.new(1, -16, 0, 12), BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Terendah: -", Parent = chartCard })
+	local chartCard = New("Frame", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 106), BackgroundColor3 = Color3.fromRGB(13, 17, 30), BackgroundTransparency = 0.12, BorderSizePixel = 0, ClipsDescendants = true, Parent = detScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 10) }), New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.78 }) })
+	UI.chartCanvas = New("Frame", { Position = UDim2.fromOffset(8, 16), Size = UDim2.new(1, -16, 1, -30), BackgroundTransparency = 1, ClipsDescendants = true, Parent = chartCard })
+	UI.chartHiLbl  = New("TextLabel", { Position = UDim2.fromOffset(8, 2), Size = UDim2.new(0.56, 0, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "Tertinggi: - | Terendah: -", Parent = chartCard })
+	UI.chartLegLbl = New("TextLabel", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 2), Size = UDim2.new(0.44, 0, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = T.Cyan, Text = "Biru=Normal • Kuning=Modal", Parent = chartCard })
+	UI.chartLoLbl  = New("TextLabel", { Position = UDim2.new(0, 8, 1, -13), Size = UDim2.new(1, -16, 0, 12), BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "12j (49 titik)", Parent = chartCard })
 
 	local posGrid = New("Frame", { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.4, BorderSizePixel = 0, Parent = detScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }) })
 	UI.posLbl = New("TextLabel", { Position = UDim2.fromOffset(8, 2), Size = UDim2.new(1, -16, 1, -4), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "Punya kamu: -", Parent = posGrid })
@@ -3913,32 +3944,47 @@ function F.drawChart(id, hist)
 	local p5m   = useAi and aiV.price5m  or (info and info.projPrice5m)
 	local p10m  = useAi and aiV.price10m or (info and info.projPrice10m)
 
-	local minV, maxV = math.huge, -math.huge
-	for _, v in ipairs(hist) do if v < minV then minV = v end; if v > maxV then maxV = v end end
-	if meta.dasar then minV = math.min(minV, meta.dasar); maxV = math.max(maxV, meta.dasar) end
-	if avgM then minV = math.min(minV, avgM); maxV = math.max(maxV, avgM) end
-	for _, pv in ipairs({ p1m, p3m, p5m, p10m }) do
-		if pv and pv > 0 then minV = math.min(minV, pv); maxV = math.max(maxV, pv) end
+	-- Skala Y MURNI 12 jam pasar (sinkron 100% dengan FlopApp.lua: hi12/lo12 + padding 12%, anti gepeng!)
+	local lo12, hi12 = math.huge, -math.huge
+	for _, v in ipairs(hist) do
+		if v < lo12 then lo12 = v end
+		if v > hi12 then hi12 = v end
 	end
-
-	local span = math.max(maxV - minV, maxV * 0.002, 1e-6)
-	local lo, hi = minV - span * 0.1, maxV + span * 0.1
+	local span = math.max(hi12 - lo12, hi12 * 0.002, 1e-6)
+	local lo, hi = lo12 - span * 0.12, hi12 + span * 0.12
 	local rawW, rawH = UI.chartCanvas.AbsoluteSize.X, UI.chartCanvas.AbsoluteSize.Y
 	local w = rawW >= 40 and rawW or 380
-	local h = rawH >= 24 and rawH or 64
+	local h = rawH >= 24 and rawH or 76
 	local function yOf(val) return h - ((val - lo) / (hi - lo)) * h end
+	local function yClamp(val) return math.clamp(yOf(val), 2, h - 2) end
 
-	if meta.dasar then
-		New("Frame", { BorderSizePixel = 0, BackgroundColor3 = T.Cyan, BackgroundTransparency = 0.55, Position = UDim2.fromOffset(0, yOf(meta.dasar)), Size = UDim2.new(1, 0, 0, 1), Parent = UI.chartCanvas })
-	end
-	if avgM then
-		New("Frame", { BorderSizePixel = 0, BackgroundColor3 = T.Amber, BackgroundTransparency = 0.35, Position = UDim2.fromOffset(0, yOf(avgM)), Size = UDim2.new(1, 0, 0, 1), Parent = UI.chartCanvas })
+	-- 3 garis grid tipis (atas/tengah/bawah) seperti FlopApp resmi
+	for g = 0, 2 do
+		New("Frame", { BorderSizePixel = 0, BackgroundColor3 = T.Stroke, BackgroundTransparency = 0.84, Position = UDim2.new(0, 0, g / 2, 0), Size = UDim2.new(1, 0, 0, 1), Parent = UI.chartCanvas })
 	end
 
-	-- 80% kiri = grafik historis 12 jam; 20% kanan = proyeksi 4 langkah (+60d -> +3m -> +5m -> +10m)!
+	-- Garis Biru (Normal/dasar) & Kuning (Modal): digambar akurat jika di dalam rentang 12j; jika di luar, tempel indikator tepi tanpa menggepengkan grafik!
+	local legParts = {}
+	local function drawRefLine(val, label, col, alphaIn)
+		if not val or val <= 0 then return end
+		if val >= lo and val <= hi then
+			New("Frame", { BorderSizePixel = 0, BackgroundColor3 = col, BackgroundTransparency = alphaIn, Position = UDim2.fromOffset(0, yOf(val)), Size = UDim2.new(1, 0, 0, 1), Parent = UI.chartCanvas })
+			table.insert(legParts, label .. ":" .. F.formatRp(val))
+		else
+			local isAbove = val > hi
+			local edgeY = isAbove and 1 or (h - 2)
+			New("Frame", { BorderSizePixel = 0, BackgroundColor3 = col, BackgroundTransparency = 0.68, Position = UDim2.fromOffset(0, edgeY), Size = UDim2.new(0.28, 0, 0, 1), Parent = UI.chartCanvas })
+			table.insert(legParts, (isAbove and "▲" or "▼") .. label .. ":" .. F.formatRp(val))
+		end
+	end
+	drawRefLine(meta.dasar, "Biru(Normal)", T.Cyan, 0.45)
+	drawRefLine(avgM, "Kuning(Modal)", T.Amber, 0.25)
+
+	-- 80% kiri = grafik historis 12 jam (49 titik = 15 mnt/titik); 20% kanan = proyeksi (+60d..+10m) di-clamp aman
 	local histW = w * 0.80
-	local lineCol = hist[#hist] >= hist[1] and T.Green or T.Red
 	local n = #hist
+	local chg12 = (hist[1] and hist[1] > 0) and ((hist[n] / hist[1] - 1) * 100) or 0
+	local lineCol = chg12 > 0.005 and T.Green or (chg12 < -0.005 and T.Red or T.Muted)
 	for i = 2, n do
 		local x1, y1 = (i - 2) / (n - 1) * histW, yOf(hist[i - 1])
 		local x2, y2 = (i - 1) / (n - 1) * histW, yOf(hist[i])
@@ -3946,22 +3992,22 @@ function F.drawChart(id, hist)
 		New("Frame", {
 			BorderSizePixel = 0, BackgroundColor3 = lineCol, AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.fromOffset((x1 + x2) / 2, (y1 + y2) / 2),
-			Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy) + 1.2, 2.2),
+			Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy) + 1.4, 2.4),
 			Rotation = math.deg(math.atan2(dy, dx)), Parent = UI.chartCanvas,
 		})
 	end
 	local curY = yOf(hist[n])
-	New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(histW, curY), Size = UDim2.fromOffset(7, 7), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Parent = UI.chartCanvas }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+	New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(histW, curY), Size = UDim2.fromOffset(7, 7), BackgroundColor3 = lineCol, BorderSizePixel = 0, Parent = UI.chartCanvas }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 
 	if p1m and p3m and p5m and p10m then
 		local goingUp = p10m >= hist[n]
 		local pCol = useAi and (goingUp and T.Cyan or T.Red) or (goingUp and T.Purple or T.Amber)
 		local pts = {
 			{ histW, curY },
-			{ w * 0.85, yOf(p1m) },
-			{ w * 0.90, yOf(p3m) },
-			{ w * 0.95, yOf(p5m) },
-			{ w,        yOf(p10m) },
+			{ w * 0.85, yClamp(p1m) },
+			{ w * 0.90, yClamp(p3m) },
+			{ w * 0.95, yClamp(p5m) },
+			{ w,        yClamp(p10m) },
 		}
 		for k = 2, #pts do
 			local x1, y1 = pts[k - 1][1], pts[k - 1][2]
@@ -3977,19 +4023,22 @@ function F.drawChart(id, hist)
 		New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(w, pts[#pts][2]), Size = UDim2.fromOffset(6, 6), BackgroundColor3 = pCol, BorderSizePixel = 0, Parent = UI.chartCanvas }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 	end
 
-	UI.chartHiLbl.Text = "Tertinggi: " .. F.formatRp(maxV) .. " | Normal: " .. F.formatRp(meta.dasar or 0)
+	UI.chartHiLbl.Text = "Tertinggi: " .. F.formatRp(hi12) .. " | Terendah: " .. F.formatRp(lo12)
+	if UI.chartLegLbl then
+		UI.chartLegLbl.Text = #legParts > 0 and table.concat(legParts, " • ") or "Biru=Normal • Kuning=Modal"
+	end
 	local fcTxt = (p1m and p5m and p10m)
 		and (" • %s+60d %s | +5m %s | +10m %s"):format(useAi and "AI " or "", F.formatRp(p1m), F.formatRp(p5m), F.formatRp(p10m))
 		or ""
-	UI.chartLoLbl.Text = "Terendah: " .. F.formatRp(minV) .. fcTxt
+	UI.chartLoLbl.Text = ("12j (%d titik)%s"):format(n, fcTxt)
 end
 
 function F.refreshDetail()
 	local info = ST.analysisById[ST.selectedAsset]
 	if not info then return end
 	UI.detTitle.Text = ("%s — %s (%s)"):format(info.id, info.nama, info.jenis)
-	UI.detPrice.Text = ("%s  |  12 Jam: %+.1f%%  |  %s"):format(F.formatRp(info.price), info.chg12h, info.diskonPct >= 1 and ("Diskon " .. string.format("%.1f%%", info.diskonPct)) or ("Di atas normal +" .. string.format("%.1f%%", math.abs(info.diskonPct))))
-	UI.detPrice.TextColor3 = info.chg12h >= 0 and T.Green or T.Red
+	UI.detPrice.Text = ("%s  |  12 Jam: %+.2f%%  |  %s"):format(F.formatRp(info.price), info.chg12h, info.diskonPct >= 1 and ("Diskon " .. string.format("%.1f%%", info.diskonPct)) or ("Di atas normal +" .. string.format("%.1f%%", math.abs(info.diskonPct))))
+	UI.detPrice.TextColor3 = info.chg12h > 0.005 and T.Green or (info.chg12h < -0.005 and T.Red or T.Muted)
 	UI.detRiskPill.Text = info.sifat == "liar" and "HIGH RISK" or (info.sifat == "sedang" and "MEDIUM RISK" or "LOW RISK")
 	UI.detRiskPill.TextColor3 = info.sifat == "liar" and T.Red or (info.sifat == "sedang" and T.Amber or T.Green)
 
@@ -4273,8 +4322,8 @@ function F.renderMarketTab(acc)
 			else
 				local c12 = info and info.chg12h or 0
 				local disk = info and info.diskonPct or 0
-				p.subLbl.Text = ("12J: %+.1f%% • %s"):format(c12, disk >= 1 and ("Diskon " .. string.format("%.0f%%", disk)) or (F.isBreakoutValid(info) and "Breakout!" or "Normal"))
-				p.subLbl.TextColor3 = c12 >= 0 and T.Green or T.Red
+				p.subLbl.Text = ("12J: %+.2f%% • %s"):format(c12, disk >= 1 and ("Diskon " .. string.format("%.0f%%", disk)) or (F.isBreakoutValid(info) and "Breakout!" or "Normal"))
+				p.subLbl.TextColor3 = c12 > 0.005 and T.Green or (c12 < -0.005 and T.Red or T.Muted)
 			end
 			local fwd = F.predictForward(a.id)
 			local sigTxt = fwd == "NAIK" and "NAIK" or (fwd == "DROP" and "DROP" or "HOLD")
@@ -4689,9 +4738,9 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] Pure FLOP Physics Auto-Trade v5.8 (0ms Fisika + Fast Compound + Smart Avg-Down + Eco Web) loaded!")
-F.pushLog("Terminal v5.8 aktif — Auto-Trade 100% Fisika FLOP (AI 9Router khusus manual) siap...")
-F.notify("FLOP Smart AI v5.8", "Aktif! Auto-Trade 100% Fisika FLOP + Fast Compound + Anti-Minus.", 4)
+print("[FlopAI] Synced 12H Chart + Pure FLOP Physics Auto-Trade v5.9 (Anti-Pucuk-12J + Peak-12J Harvest + Eco Web) loaded!")
+F.pushLog("Terminal v5.9 aktif — Grafik 12J Sinkron Pasar + Auto-Trade 100% Fisika FLOP siap...")
+F.notify("FLOP Smart AI v5.9", "Aktif! Grafik 12J Sinkron + Fisika FLOP Anti-Pucuk & Fast Compound.", 4)
 
 -- Timer 60d berbasis RunService.Heartbeat (anti-beku, 0 Tween, 0.5d throttle, otomatis putus saat close)
 do
