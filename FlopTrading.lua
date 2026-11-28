@@ -552,23 +552,7 @@ end
 
 ------------------- MARKET READER, KPI & RANK TRACKER -------------------
 function F.initGameRefs()
-	pcall(function()
-		local m = S.ReplicatedStorage:FindFirstChild("PasarData")
-		if m then
-			local ok, mod = pcall(require, m)
-			if ok and type(mod) == "table" then
-				ST.PasarData = mod
-				if type(mod.ASET) == "table" and #mod.ASET > 0 then
-					ST.ASET_LIST = mod.ASET; ST.ASET_BY_ID = {}
-					for _, a in ipairs(ST.ASET_LIST) do ST.ASET_BY_ID[a.id] = a end
-				end
-			end
-		end
-	end)
-	pcall(function()
-		local m = S.ReplicatedStorage:FindFirstChild("BeritaData")
-		if m then local ok, mod = pcall(require, m); if ok and type(mod) == "table" then ST.BeritaData = mod end end
-	end)
+	-- Ambil Remote & Peringkat DULU (non-blocking, tidak boleh tertahan require() di executor mobile!)
 	pcall(function()
 		local rem = S.ReplicatedStorage:FindFirstChild("Remotes")
 		if rem then ST.FlopRemote = rem:FindFirstChild("Flop") end
@@ -576,6 +560,29 @@ function F.initGameRefs()
 	pcall(function()
 		local pr = S.ReplicatedStorage:FindFirstChild("Peringkat")
 		if pr then ST.PeringkatTrader = pr:FindFirstChild("Trader") end
+	end)
+end
+
+-- Muat modul opsional PasarData/BeritaData di thread terpisah agar jika require() hang di executor mobile, script TIDAK ikut macet!
+function F.loadOptionalModulesAsync()
+	task.spawn(function()
+		pcall(function()
+			local m = S.ReplicatedStorage:FindFirstChild("PasarData")
+			if m then
+				local ok, mod = pcall(require, m)
+				if ok and type(mod) == "table" then
+					ST.PasarData = mod
+					if type(mod.ASET) == "table" and #mod.ASET > 0 then
+						ST.ASET_LIST = mod.ASET; ST.ASET_BY_ID = {}
+						for _, a in ipairs(ST.ASET_LIST) do ST.ASET_BY_ID[a.id] = a end
+					end
+				end
+			end
+		end)
+		pcall(function()
+			local m = S.ReplicatedStorage:FindFirstChild("BeritaData")
+			if m then local ok, mod = pcall(require, m); if ok and type(mod) == "table" then ST.BeritaData = mod end end
+		end)
 	end)
 end
 
@@ -1113,7 +1120,11 @@ function F.refreshAkun()
 		return true
 	end
 	local _, err = F.invokeFlop("akun")
-	return err == nil
+	if err then
+		F.pushLog("Sync akun: " .. tostring(err))
+		return false
+	end
+	return true
 end
 
 function F.executeBuy(id, nominalRp, reasonText, isDca)
@@ -2573,7 +2584,15 @@ function F.bindActions()
 		end)
 	end)
 	UI.btnRefresh.MouseButton1Click:Connect(function()
-		task.spawn(function() F.refreshAkun(); F.readMarketSnapshot(); F.evaluateAll(false); if ST.alive then F.refreshAllUI() end end)
+		task.spawn(function()
+			ST.rawHargaCache = nil
+			F.initGameRefs()
+			local ok = F.refreshAkun()
+			F.readMarketSnapshot()
+			F.evaluateAll(false)
+			F.pushLog("Refresh manual: " .. (ok and "Akun & harga tersinkron!" or "Harga diperbarui (cek koneksi akun)"))
+			if ST.alive then F.refreshAllUI() end
+		end)
 	end)
 	UI.btnMask.MouseButton1Click:Connect(function()
 		ST.hideBalance = not ST.hideBalance
@@ -2663,12 +2682,12 @@ end
 print("[FlopAI] Smart Sultan v4.6 (Realtime Sync & Ringan) loaded!")
 F.notify("FLOP Smart Auto-Trade", "Aktif! Sinkron realtime HP FLOP + Timer 60d berjalan.", 4)
 
--- Thread 1 (MANDIRI): Timer 60 detik & progress bar (tidak bisa terhenti oleh init/remote, 0 alokasi Tween!)
+-- Thread 1 (MANDIRI): Timer 60 detik, progress bar, & auto-retry sinkron akun
 task.spawn(function()
 	local prevSisa = 60
 	local secCounter = 0
 	while ST.alive do
-		pcall(function()
+		local okT, errT = pcall(function()
 			local sisa = F.getSisaDetik()
 			local ratio = math.clamp((60 - sisa) / 60, 0.02, 1)
 			if UI.tickBarFill and UI.tickBarFill.Parent then
@@ -2686,37 +2705,36 @@ task.spawn(function()
 			end
 			prevSisa = sisa
 
-			-- Sinkron akun ringan tiap 12 detik saat panel terbuka agar 100% klop dengan HP FLOP
+			-- Jika akun belum termuat, retry tiap 3 detik; jika sudah, sinkron ringan tiap 12 detik saat panel terbuka
 			secCounter += 1
-			if secCounter >= 12 then
-				secCounter = 0
-				if ST.panelVisible and not C.paperTrade and not ST.remoteBusy then
-					F.scheduleAkunSync(false)
+			local needQuickRetry = (not C.paperTrade) and (ST.akunData == nil) and (secCounter % 3 == 0)
+			if needQuickRetry or secCounter >= 12 then
+				if secCounter >= 12 then secCounter = 0 end
+				if (needQuickRetry or ST.panelVisible) and not C.paperTrade and not ST.remoteBusy then
+					F.scheduleAkunSync(needQuickRetry)
 				end
 			end
 		end)
+		if not okT then warn("[FlopAI] Timer err:", errT) end
 		task.wait(1)
 	end
 end)
 
--- Thread 2: Init game refs, hooks realtime HP > FLOP, dan sinkron awal
+-- Thread 2 (NON-BLOCKING): Pasang semua listener, muat data market & akun INSTAN (<0.5 detik!)
 task.spawn(function()
-	pcall(F.initGameRefs)
-	pcall(F.setupReconnectHooks)
+	F.initGameRefs()
+	F.loadOptionalModulesAsync() -- require() dipisah ke thread sendiri agar TIDAK PERNAH nge-hang boot!
+
+	local okH, errH = pcall(F.setupReconnectHooks)
+	if not okH then warn("[FlopAI] Reconnect hook err:", errH) end
 	if C.autoRunReconnect then pcall(F.armAutoReconnect, false) end
 
+	-- Pasang listener realtime (semua non-blocking!)
 	ST.conns[#ST.conns + 1] = S.ReplicatedStorage:GetAttributeChangedSignal("FlopJam"):Connect(function() F.scheduleMarketTick(true) end)
 	ST.conns[#ST.conns + 1] = S.ReplicatedStorage:GetAttributeChangedSignal("FlopHarga"):Connect(function() F.scheduleMarketTick(false) end)
 	ST.conns[#ST.conns + 1] = S.LocalPlayer:GetAttributeChangedSignal("FlopUntung"):Connect(function() F.scheduleAkunSync(false) end)
-	pcall(function()
-		local ls = S.LocalPlayer:WaitForChild("leaderstats", 8)
-		local u = ls and ls:WaitForChild("Uang", 8)
-		if u then
-			ST.conns[#ST.conns + 1] = u.Changed:Connect(function() F.scheduleAkunSync(false) end)
-		end
-	end)
 	ST.conns[#ST.conns + 1] = S.ReplicatedStorage:GetAttributeChangedSignal("FlopBerita"):Connect(function()
-		pcall(function()
+		local okB, errB = pcall(function()
 			F.readMarketSnapshot(); F.evaluateAll(false)
 			if #ST.beritaList > 0 then
 				local top = ST.beritaList[1]
@@ -2728,15 +2746,46 @@ task.spawn(function()
 			end
 			if ST.alive then F.refreshAllUI() end
 		end)
+		if not okB then warn("[FlopAI] Berita err:", errB) end
 	end)
 	if ST.PeringkatTrader then
 		ST.conns[#ST.conns + 1] = ST.PeringkatTrader.Changed:Connect(function()
-			if ST.alive then pcall(function() F.checkRankMilestones(F.computeKPIs()); F.refreshAllUI() end) end
+			if ST.alive then
+				local okP, errP = pcall(function() F.checkRankMilestones(F.computeKPIs()); F.refreshAllUI() end)
+				if not okP then warn("[FlopAI] Peringkat err:", errP) end
+			end
 		end)
 	end
 
-	pcall(F.refreshAkun)
-	pcall(F.onMarketTick, false)
-	if C.autoTrade then task.spawn(function() pcall(F.runAutoTrade, false); if ST.alive then F.refreshAllUI() end end) end
-	if ST.alive then pcall(F.refreshAllUI) end
+	-- Listener leaderstats.Uang di thread sendiri (TIDAK BOLEH memblokir load awal!)
+	task.spawn(function()
+		pcall(function()
+			local ls = S.LocalPlayer:WaitForChild("leaderstats", 15)
+			local u = ls and ls:WaitForChild("Uang", 15)
+			if u and ST.alive then
+				ST.conns[#ST.conns + 1] = u.Changed:Connect(function() F.scheduleAkunSync(false) end)
+				F.refreshAllUI()
+			end
+		end)
+	end)
+
+	-- LANGSUNG baca snapshot pasar & tampilkan ke UI detik ini juga (tanpa tunggu InvokeServer)
+	local okM, errM = pcall(F.onMarketTick, false)
+	if not okM then warn("[FlopAI] onMarketTick err:", errM); F.pushLog("Tick err: " .. tostring(errM)) end
+
+	-- Tarik data akun asli dari Remote Flop segera
+	local okA, errA = pcall(F.refreshAkun)
+	if not okA then warn("[FlopAI] refreshAkun err:", errA); F.pushLog("Akun err: " .. tostring(errA)) end
+
+	local okU, errU = pcall(F.refreshAllUI)
+	if not okU then warn("[FlopAI] refreshAllUI err:", errU); F.pushLog("UI err: " .. tostring(errU)) end
+
+	-- Jika Auto-Trade sudah AKTIF dari config tersimpan, jalankan 1x setelah akun & pasar siap
+	if C.autoTrade and ST.alive then
+		task.spawn(function()
+			local okR, errR = pcall(F.runAutoTrade, false)
+			if not okR then warn("[FlopAI] AutoTrade err:", errR) end
+			if ST.alive then pcall(F.refreshAllUI) end
+		end)
+	end
 end)
