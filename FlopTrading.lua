@@ -1,6 +1,9 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v5.9 — SYNCED 12H CHART + PURE FLOP PHYSICS AUTO-TRADE)
+--  FlopTradingAI_Standalone.lua (v6.0 — PURE FLOP PHYSICS AUDIT + SMART EDGE SIZING)
 --  Glassmorphism FLOP Trading Terminal (4 Tab Sederhana)
+--  + Pure FLOP Physics Audit & Edge Sizing v6.0: Tombol "Analisa Fisika FLOP" instan (0ms,
+--    non-AI) sejajar Tanya AI 9Router + Alokasi % terukur dari Skor Fisika FLOP (0..100)
+--    + Fee Pulang-Pergi 0.6% (0.3% beli + 0.3% jual) + Anti-Churn Pasca-Jual + Cap Ekuitas Ketat
 --  + Synced 12H Market Chart & Range Physics v5.9: Skala Y grafik murni hi12..lo12
 --    (sinkron 100% FlopApp.lua, Tertinggi/Terendah real, garis Normal/Modal anti-gepeng)
 --    + Anti-Beli-Pucuk-12J (rangePos<=0.48), Anti-Koin-Mati (span12>=1%), & Peak-12J Harvest
@@ -244,6 +247,10 @@ local ST = {
 	orderNominalRp   = 1000,
 	sellAllFlag      = false,
 	lastTradeTick    = {},
+	lastSellTick     = {},
+	lastSellPrice    = {},
+	physicsReportById = {},
+	analysisViewMode = "physics", -- "physics" (default instan) atau "ai" (setelah klik Tanya AI)
 	entryTickById    = {},
 	entryRegimeById  = {},
 	peakPnlById      = {},
@@ -1190,7 +1197,7 @@ function F.pushWebSnapshot()
 		bot = {
 			autoTrade = C.autoTrade, paperTrade = C.paperTrade, noSellAtLoss = C.noSellAtLoss,
 			stylePreset = C.stylePreset, sisaDetik = F.getSisaDetik(), currentJam = ST.currentJam,
-			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v5.9",
+			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v6.0",
 		},
 		holdings = holdings, market = market, history = history, news = news, sultanBoard = sultan,
 		hermes = {
@@ -2587,6 +2594,8 @@ function F.executeSellUnit(id, qtySell, isAll, reasonText, isAuto)
 		ST.sessionLosses += 1; ST.lossStreak += 1; ST.winStreak = 0
 	end
 	ST.lastTradeTick[id] = ST.currentJam
+	ST.lastSellTick[id]  = ST.currentJam
+	ST.lastSellPrice[id] = sellP
 	if isAll then
 		local pnlPctClosed = propModal > 0 and ((untungRp / propModal) * 100) or 0
 		local entryReg = ST.entryRegimeById[id] or (ST.analysisById[id] and ST.analysisById[id].regime) or "UNKNOWN"
@@ -2729,90 +2738,199 @@ function F.scoreBuyConviction(qI, aiV)
 	return score, (#notes > 0 and table.concat(notes, ", ") or "sinyal awal")
 end
 
--- Smart Tier-Weighted Allocator v5.4b: Prioritas HIGH > MEDIUM > LOW, bebas hingga 18 aset (ANTI ALL-IN 1 KOIN!)
-function F.decideAgenticBuy(qI, aiV, kpi)
-	local score, summary = F.scoreBuyConviction(qI, aiV)
-	if C.sizingMode == "manual" then
-		local pct = math.clamp(math.floor(C.orderPct or 25), 5, 100)
-		return pct, score, ("Manual %d%% (%d/5: %s)"):format(pct, score, summary)
+-- =========================================================================
+-- ENGINE FISIKA FLOP MURNI v6.0 (SINGLE SOURCE OF TRUTH: UI AUDIT + AUTO-TRADE!)
+-- 100% berbasis rumus nyata PasarData.lua & FlopApp.lua:
+--   * Fee pulang-pergi = 0.60% (0.3% saat beli + 0.3% saat jual)
+--   * Gravitasi OU mean-reversion (dasar, tarik, vol, zScore)
+--   * Koridor real 12 jam (hi12, lo12, rangePos, suasana Lesu/Normal/Ramai)
+--   * Anti-Churn pasca-jual (tahan 5 menit / wajib turun >= 1.8% dr harga jual)
+--   * Alokasi % terukur langsung dari Skor Fisika (0..100), NOL angka acak!
+-- =========================================================================
+function F.computePhysicsVerdict(id, acc, kpi)
+	local qI = ST.analysisById[id]
+	local meta = ST.ASET_BY_ID[id]
+	if not qI or not meta then return nil end
+
+	local a = acc or F.getActiveAccount()
+	local k = kpi or F.computeKPIs()
+	local fee = F.getFeeRate()
+	local rtFeePct = (1 - (1 - fee) * (1 - fee)) * 100 -- ~0.60% (0.3% beli + 0.3% jual)
+
+	local tier = F.getRiskTier(meta.sifat) -- 3=HIGH, 2=MED, 1=LOW
+	local tierTag = tier == 3 and "HIGH" or (tier == 2 and "MED" or "LOW")
+	local price = tonumber(qI.price) or F.getAssetPrice(id) or 0
+	local dasar = tonumber(meta.dasar) or price
+	local hi12 = tonumber(qI.hi12) or price
+	local lo12 = tonumber(qI.lo12) or price
+	local disk = tonumber(qI.diskonPct) or 0
+	local rPos = math.clamp(tonumber(qI.rangePos) or 0.5, 0, 1)
+	local span12Pct = lo12 > 0 and ((hi12 / lo12 - 1) * 100) or 0
+	local suasana = span12Pct < 2.5 and "Lesu" or (span12Pct < 6.0 and "Normal" or "Ramai")
+	local hasBadNews = (qI.newsText and qI.newsText:sub(1, 1) == "-")
+
+	-- Ruang cuan bersih setelah dipotong fee pulang-pergi 0.60%
+	local upside12hNet = (price > 0 and hi12 > price) and ((hi12 / price - 1) * 100 - rtFeePct) or -rtFeePct
+	local ouPull10mNet = (tonumber(qI.forecast10m) or 0) - rtFeePct
+	local bestNetUpside = math.max(upside12hNet, ouPull10mNet)
+
+	-- Cek Anti-Churning pasca-jual (memori sesi + riwayat akun agar kebal reload!)
+	local lastSellP = ST.lastSellPrice[id]
+	local ticksSinceSell = ST.lastSellTick[id] and (ST.currentJam - ST.lastSellTick[id]) or 999
+	if (not lastSellP or ticksSinceSell >= 5) and a and type(a.riwayat) == "table" then
+		local nowTs = os.time()
+		for i = 1, math.min(12, #a.riwayat) do
+			local r = a.riwayat[i]
+			if r and r.j == "jual" and r.id == id and tonumber(r.h) and tonumber(r.h) > 0 then
+				local ageSec = nowTs - (tonumber(r.t) or 0)
+				if ageSec >= 0 and ageSec < 300 then
+					lastSellP = tonumber(r.h)
+					ticksSinceSell = math.floor(ageSec / 60)
+				end
+				break
+			end
+		end
+	end
+	local churnBlocked = (lastSellP ~= nil) and (ticksSinceSell < 5) and (price > lastSellP * 0.982)
+
+	-- Evaluasi Hard Gates Fisika FLOP
+	local rejectWhy = nil
+	local minDiskReq = tier == 3 and 5.5 or (tier == 2 and 4.5 or 12.0)
+	local diskPass = false
+	if tier == 3 then
+		diskPass = (disk >= 5.5) or (hasBadNews and disk >= 3.0) or (qI.isBottomRebound and disk >= 4.0)
+	elseif tier == 2 then
+		diskPass = (disk >= 4.5) or (hasBadNews and disk >= 3.0) or (qI.isBottomRebound and disk >= 3.5)
+	else
+		diskPass = (disk >= 12.0) and (qI.isBottomRebound == true)
+	end
+	local inBuyZone12h = (rPos <= 0.48) or (disk >= 18.0 and rPos <= 0.62) or (hasBadNews and rPos <= 0.55)
+	local alive12h = (span12Pct >= 1.0) or (disk >= 12.0) or hasBadNews
+	local braking = (qI.accel or 0) >= -0.15 or (qI.chg1t or 0) >= -0.45 or (qI.rsi or 50) <= 38 or qI.isBottomRebound
+	local idealEntry = math.min(price, lo12 + math.max(0, hi12 - lo12) * 0.35)
+
+	if meta.jenis == "Valas" then
+		rejectWhy = "Valas (spread 2.5%, bukan target auto-trade)"
+	elseif qI.isFallingKnife or qI.regime == "SHOCK_DOWN" then
+		rejectWhy = "Pisau jatuh / SHOCK_DOWN — tunggu rem dulu"
+	elseif churnBlocked then
+		rejectWhy = ("Pasca-jual (%d mnt lalu @%s) — tunggu <=%s"):format(ticksSinceSell, F.formatRp(lastSellP), F.formatRp(lastSellP * 0.982))
+	elseif not diskPass then
+		rejectWhy = ("Belum diskon cukup (%.1f%% < %.1f%% di bawah Normal %s)"):format(disk, minDiskReq, F.formatRp(dasar))
+	elseif not inBuyZone12h then
+		rejectWhy = ("Pucuk 12J (posisi %.0f%% > 48%%) — tunggu turun <=%s"):format(rPos * 100, F.formatRp(idealEntry))
+	elseif not alive12h then
+		rejectWhy = ("Grafik 12J terlalu mati (span %.2f%% < 1.0%%)"):format(span12Pct)
+	elseif bestNetUpside < 1.2 then
+		rejectWhy = ("Cuan bersih %+.2f%% < +1.2%% setelah fee %.2f%%"):format(bestNetUpside, rtFeePct)
+	elseif not braking then
+		rejectWhy = ("Masih meluncur turun (1t %+.1f%%) — tunggu pantul"):format(qI.chg1t or 0)
 	end
 
+	-- Skor Fisika FLOP (0..100) dari 4 bukti matematis murni
+	local fDisk = math.clamp(disk / 20, 0, 1) * 35
+	local fBot  = math.clamp((0.65 - rPos) / 0.65, 0, 1) * 30
+	local fEdge = math.clamp(bestNetUpside / 6.0, 0, 1) * 20
+	local fMom  = (qI.isBottomRebound and 9 or 0)
+		+ (((qI.chg1t or 0) > 0.1 or (qI.rsi or 50) <= 38) and 4 or 0)
+		+ ((qI.zScore or 0) <= -1.2 and 2 or 0)
+	local physScore = math.clamp(math.floor(fDisk + fBot + fEdge + fMom + 0.5), 0, 100)
+
+	local canBuy = (rejectWhy == nil) and (physScore >= 42)
+	if not rejectWhy and physScore < 42 then
+		rejectWhy = ("Skor Fisika lemah (%d/100 < 42)"):format(physScore)
+	end
+
+	-- Alokasi % TERUKUR langsung dari Skor Fisika & Tier (bukan 68-85% asal-asalan!)
+	local allocPct = 0
+	if canBuy then
+		local edgeFrac = math.clamp((physScore - 42) / 53, 0, 1)
+		if tier == 3 then
+			allocPct = math.floor(10 + edgeFrac * 18 + 0.5) -- HIGH: 10%..28% saldo
+		elseif tier == 2 then
+			allocPct = math.floor(7 + edgeFrac * 13 + 0.5)  -- MED:  7%..20% saldo
+		else
+			allocPct = math.floor(3 + edgeFrac * 5 + 0.5)   -- LOW:  3%..8% saldo
+		end
+		if ST.lossStreak >= 2 then
+			allocPct = math.max(3, math.floor(allocPct * 0.85))
+		end
+	end
+
+	local score5 = math.clamp(math.floor(physScore / 20 + 0.5), 0, 5)
+	local tpFast = math.max(hi12, price * (1 + (rtFeePct + 1.5) / 100))
+	local tpNormal = math.max(dasar, tpFast)
+	local estOrderRp = allocPct > 0 and F.calcOrderRp(k, allocPct, false, false, meta.sifat) or 0
+
+	-- Status kepemilikan (jika sudah dipegang)
+	local owned = (a and a.aset and tonumber(a.aset[id])) or 0
+	local posNote = ""
+	if owned > 0 then
+		local modal = (a and a.modal and tonumber(a.modal[id])) or 0
+		local avgM = modal / owned
+		local _, sellP = F.getBuySellPrice(id)
+		local netVal = owned * (sellP or price) * (1 - fee)
+		local netPnl = netVal - modal
+		local netPct = modal > 0 and ((netVal / modal - 1) * 100) or 0
+		local bepSell = avgM / math.max(0.01, 1 - fee)
+		local actPos = netPnl > 0 and (rPos >= 0.82 and "SIAP PANEN" or "TAHAN PROFIT") or ("ANTI-MINUS HOLD (BEP >=" .. F.formatRp(bepSell) .. ")")
+		posNote = ("Posisi: %+.2f%% (%s) -> %s"):format(netPct, netPnl >= 0 and ("+" .. F.formatRp(netPnl)) or F.formatRp(netPnl), actPos)
+	end
+
+	local action = canBuy and "BELI" or ((owned > 0 and rPos >= 0.85) and "PANTAU JUAL" or "TAHAN")
+	local whyShort = canBuy
+		and ("LOLOS: Diskon %.1f%% • 12J %.0f%% • Net %+.2f%% (>Fee %.2f%%)"):format(disk, rPos * 100, bestNetUpside, rtFeePct)
+		or tostring(rejectWhy)
+
+	return {
+		id = id, tier = tier, tierTag = tierTag, price = price, dasar = dasar,
+		hi12 = hi12, lo12 = lo12, disk = disk, rPos = rPos, span12Pct = span12Pct,
+		suasana = suasana, rtFeePct = rtFeePct, upside12hNet = upside12hNet,
+		ouPull10mNet = ouPull10mNet, bestNetUpside = bestNetUpside,
+		physScore = physScore, score5 = score5, canBuy = canBuy, allocPct = allocPct,
+		estOrderRp = estOrderRp, action = action, why = whyShort, rejectWhy = rejectWhy,
+		idealEntry = idealEntry, tpFast = tpFast, tpNormal = tpNormal,
+		owned = owned, posNote = posNote, qI = qI,
+	}
+end
+
+-- Smart Physics Edge Allocator v6.0: 100% sinkron dengan F.computePhysicsVerdict (nol persen asal-asalan!)
+function F.decideAgenticBuy(qI, aiV, kpi)
+	if not qI then return 0, 0, "Data belum siap" end
+	local pv = F.computePhysicsVerdict(qI.id, F.getActiveAccount(), kpi)
+	if not pv then return 0, 0, "Analisa fisika belum siap" end
+	if C.sizingMode == "manual" then
+		local pct = pv.canBuy and math.clamp(math.floor(C.orderPct or 25), 5, 100) or 0
+		return pct, pv.score5, ("Manual %d%% [Skor %d/100] %s"):format(pct, pv.physScore, pv.why)
+	end
 	local k = kpi or F.computeKPIs()
 	local maxPos = F.getMaxPositions()
 	local usedSlots = (k.tradePosCount ~= nil) and k.tradePosCount or (k.posCount or 0)
-	local slotsLeft = math.max(1, maxPos - usedSlots)
-	local tier = F.getRiskTier(qI.sifat) -- 3=HIGH, 2=MEDIUM, 1=LOW
-	local tierTag = tier == 3 and "HIGH" or (tier == 2 and "MED" or "LOW")
-
-	-- Auto-Trade v5.8: 100% Pure FLOP Physics (tidak diblokir/diperlambat AI 9Router!)
-	local aiConfirms = false
-	local aiWarnsDrop = false
-	local aiIsNoise = false
-
-	local baseShare = 100 / math.min(slotsLeft, 10)
-	local scoreAdj = (score >= 5 and 4 or (score == 4 and 2 or (score <= 2 and -2 or 0))) + (aiConfirms and 2 or 0)
-	local pct
-	if slotsLeft >= 6 then
-		-- Mode Multi-Aset v5.7 (Fokus HIGH & MEDIUM, minimalisir LOW): HIGH 16-26%, MEDIUM 10-16%, LOW 3-5%
-		if tier == 3 then pct = math.clamp(math.floor(baseShare * 1.65 + scoreAdj + 0.5), 16, 26)
-		elseif tier == 2 then pct = math.clamp(math.floor(baseShare * 1.15 + scoreAdj + 0.5), 10, 16)
-		else pct = math.clamp(math.floor(baseShare * 0.45 + scoreAdj * 0.5 + 0.5), 3, 5)
-		end
-	elseif slotsLeft >= 2 then
-		-- Mode Sisa 2..5 Slot: fokus besar di HIGH & MEDIUM, LOW dibatasi ketat 5-10%
-		if tier == 3 then pct = math.clamp(math.floor(baseShare * 1.45 + scoreAdj + 0.5), 20, slotsLeft <= 2 and 58 or 38)
-		elseif tier == 2 then pct = math.clamp(math.floor(baseShare * 1.05 + scoreAdj + 0.5), 14, slotsLeft <= 2 and 44 or 28)
-		else pct = math.clamp(math.floor(baseShare * 0.45 + scoreAdj * 0.5 + 0.5), 5, 10)
-		end
-	else
-		-- Slot terakhir (slotsLeft == 1)
-		if tier == 3 then pct = math.clamp(68 + scoreAdj * 2, 48, 85)
-		elseif tier == 2 then pct = math.clamp(52 + scoreAdj * 2, 36, 68)
-		else pct = math.clamp(16 + scoreAdj, 8, 22)
-		end
-	end
-
-	local riskNote = ""
-	if qI.regime == "SHOCK_DOWN" or qI.isFallingKnife then
-		pct = 0
-		riskNote = " [cegah: pisau jatuh]"
-	elseif (qI.diskonPct or 0) < 3.0 then
-		pct = 0
-		riskNote = " [cegah: di atas/terlalu dekat normal]"
-	elseif ST.lossStreak >= 2 then
-		pct = math.max(5, math.floor(pct * 0.85))
-		riskNote = " [rem risiko]"
-	end
-
-	return pct, score, ("%s Slot %d/%d -> %d%% (%d/5: %s)%s"):format(tierTag, usedSlots + 1, maxPos, pct, score, summary, riskNote)
+	local alasan = ("%s Slot %d/%d -> %d%% [Fisika %d/100 | %s]"):format(
+		pv.tierTag, usedSlots + 1, maxPos, pv.allocPct, pv.physScore, pv.why
+	)
+	return pv.allocPct, pv.score5, alasan
 end
 
--- Hitung modal beli dengan Batas Konsentrasi Ekuitas per Tier (v5.8: fokus HIGH<=30%, MED<=20%, minimalisir LOW<=6%) + Cadangan Kas 10%
+-- Hitung modal beli dengan Batas Konsentrasi Ekuitas KETAT per Tier (v6.0: HIGH<=25%, MED<=18%, LOW<=6% anti all-in 1 koin!)
 function F.calcOrderRp(kpi, pctOverride, allowFullAllIn, isDca, assetSifat)
 	local minO = (ST.PasarData and ST.PasarData.MIN_ORDER) or 1000
 	local saldoTunai = math.max(0, math.floor(tonumber(kpi and kpi.saldo) or 0))
 	if saldoTunai < minO then return 0 end
-	local pct = math.clamp(tonumber(pctOverride) or C.orderPct or 25, 5, 100)
+	local pct = math.clamp(tonumber(pctOverride) or C.orderPct or 25, 3, 100)
 	local maxPos = F.getMaxPositions()
 	local usedSlots = (kpi and kpi.tradePosCount ~= nil) and kpi.tradePosCount or ((kpi and kpi.posCount) or 0)
 	local slotsLeft = math.max(1, maxPos - usedSlots)
 
-	-- Sisakan kas cadangan 10% untuk DCA/serok saat masih ada >=2 slot kosong (kecuali manual 100%)
+	-- Sisakan kas cadangan 10% untuk DCA/serok (kecuali manual 100%)
 	local reserveRate = (C.sizingMode == "manual" and pct >= 95) and 0 or (slotsLeft >= 2 and 0.10 or (allowFullAllIn and 0.05 or 0.10))
 	local siapPakai = math.min(saldoTunai, math.max(minO, math.floor(saldoTunai * (1 - reserveRate))))
 	local nominal = pct >= 100 and siapPakai or math.floor(siapPakai * (pct / 100))
 
-	-- Batas konsentrasi ekuitas per Tier Risiko di mode Agentic (v5.7: fokus HIGH<=30%, MED<=20%, minimalisir LOW<=6%)
+	-- Batas konsentrasi ekuitas ketat di mode Agentic (mencegah 1 koin menelan 40-60% total aset!)
 	if C.sizingMode == "agentic" and not isDca and kpi and (kpi.totalVal or 0) > minO * 3 then
 		local tier = F.getRiskTier(assetSifat or "sedang")
-		local eqCapPct
-		if slotsLeft >= 6 then
-			eqCapPct = tier == 3 and 0.30 or (tier == 2 and 0.20 or 0.06)
-		elseif slotsLeft >= 2 then
-			eqCapPct = tier == 3 and 0.40 or (tier == 2 and 0.30 or 0.10)
-		else
-			eqCapPct = tier == 1 and 0.15 or 0.60
-		end
+		local eqCapPct = tier == 3 and 0.25 or (tier == 2 and 0.18 or 0.06)
 		local eqCapRp = math.floor(kpi.totalVal * eqCapPct)
 		if eqCapRp >= minO then
 			nominal = math.min(nominal, eqCapRp)
@@ -2821,8 +2939,7 @@ function F.calcOrderRp(kpi, pctOverride, allowFullAllIn, isDca, assetSifat)
 	return math.max(minO, math.min(saldoTunai, nominal))
 end
 
--- Scan aset BARU lintas Kripto/Saham/Global (v5.9 PURE FLOP PHYSICS + ANTI-BELI-PUCUK-12J):
--- WAJIB DISKON DI BAWAH HARGA NORMAL (dasar) + POSISI PARUH BAWAH GRAFIK 12J + RENTANG HIDUP (lewat fee 0.3%)!
+-- Scan aset BARU lintas Kripto/Saham/Global (v6.0 SINGLE SOURCE OF TRUTH: memakai F.computePhysicsVerdict!)
 function F.getBestBuyCandidates(acc, st)
 	local out = {}
 	local secOwned = { Kripto = 0, Saham = 0, Global = 0 }
@@ -2834,54 +2951,29 @@ function F.getBestBuyCandidates(acc, st)
 			end
 		end
 	end
+	local kpi = F.computeKPIs()
+	local pvById = {}
 	for _, a in ipairs(F.getActiveAssets()) do
 		if F.isAssetInGroup(a, st) then
 			local owned = (acc and acc.aset and tonumber(acc.aset[a.id])) or 0
 			local cooled = (ST.currentJam - (ST.lastTradeTick[a.id] or -999)) >= 2
-			local qI = ST.analysisById[a.id]
-			if owned <= 0 and cooled and qI and not qI.isFallingKnife and qI.regime ~= "SHOCK_DOWN" then
-				local tier = F.getRiskTier(a.sifat)
-				local disk = tonumber(qI.diskonPct) or 0
-				local rPos = tonumber(qI.rangePos) or 0.5
-				local span12Pct = (qI.lo12 and qI.lo12 > 0) and ((qI.hi12 / qI.lo12 - 1) * 100) or 0
-				local hasBadNews = (qI.newsText and qI.newsText:sub(1, 1) == "-")
-				local braking = (qI.accel or 0) >= -0.15 or (qI.chg1t or 0) >= -0.45 or (qI.rsi or 50) <= 38 or qI.isBottomRebound
-				-- Anti-Beli-Pucuk-12J: jangan beli saat harga di puncak lokal 12 jam (walau diskon dari dasar!)
-				local inBuyZone12h = (rPos <= 0.48) or (disk >= 18.0 and rPos <= 0.62) or (hasBadNews and rPos <= 0.55)
-				-- Anti-Koin-Mati: pastikan rentang 12J cukup hidup (>1%) melewati fee jual 0.3% (kecuali diskon dalam >=12% / berita)
-				local alive12h = (span12Pct >= 1.0) or (disk >= 12.0) or hasBadNews
-				-- ATURAN BESI FISIKA FLOP: Diskon di bawah dasar + paruh bawah 12J + mulai mengerem/mantul!
-				if braking and inBuyZone12h and alive12h then
-					if tier == 3 then
-						if disk >= 5.5 or (hasBadNews and disk >= 3.0) or (qI.isBottomRebound and disk >= 4.0) then
-							table.insert(out, qI)
-						end
-					elseif tier == 2 then
-						if disk >= 4.5 or (hasBadNews and disk >= 3.0) or (qI.isBottomRebound and disk >= 3.5) then
-							table.insert(out, qI)
-						end
-					else
-						-- LOW RISK diminimalisir: wajib diskon ekstrem >= 12% di bawah dasar & di dasar 12J!
-						if disk >= 12.0 and qI.isBottomRebound then
-							table.insert(out, qI)
-						end
-					end
+			if owned <= 0 and cooled then
+				local pv = F.computePhysicsVerdict(a.id, acc, kpi)
+				if pv and pv.canBuy and pv.allocPct > 0 then
+					pvById[a.id] = pv
+					table.insert(out, pv.qI)
 				end
 			end
 		end
 	end
 	table.sort(out, function(a, b)
-		-- PRIORITAS MUTLAK #1: Tier HIGH > MED > LOW + Diskon dari Normal + Dekat Terendah 12J + Rentang 12J Aktif!
-		local ta, tb = F.getRiskTier(a.sifat), F.getRiskTier(b.sifat)
+		local pva, pvb = pvById[a.id], pvById[b.id]
+		local ta, tb = (pva and pva.tier or 1), (pvb and pvb.tier or 1)
 		local sa, sb = secOwned[a.jenis] or 0, secOwned[b.jenis] or 0
 		local divA = sa == 0 and 8 or (sa >= 3 and -6 or 0)
 		local divB = sb == 0 and 8 or (sb >= 3 and -6 or 0)
-		local spA = (a.lo12 and a.lo12 > 0) and ((a.hi12 / a.lo12 - 1) * 100) or 0
-		local spB = (b.lo12 and b.lo12 > 0) and ((b.hi12 / b.lo12 - 1) * 100) or 0
-		local lowA = (1 - math.clamp(a.rangePos or 0.5, 0, 1)) * 24 + math.min(14, spA * 1.8)
-		local lowB = (1 - math.clamp(b.rangePos or 0.5, 0, 1)) * 24 + math.min(14, spB * 1.8)
-		local ba = (ta * 40) + math.min(45, (a.diskonPct or 0) * 2.2) + lowA + (a.isBottomRebound and 16 or 0) + divA + (a.score or 0) * 0.15
-		local bb = (tb * 40) + math.min(45, (b.diskonPct or 0) * 2.2) + lowB + (b.isBottomRebound and 16 or 0) + divB + (b.score or 0) * 0.15
+		local ba = (ta * 35) + (pva and pva.physScore or 0) + divA
+		local bb = (tb * 35) + (pvb and pvb.physScore or 0) + divB
 		return ba > bb
 	end)
 	return out
@@ -2983,8 +3075,8 @@ function F.evaluateAverageDown(acc, kpi)
 							end
 
 							if dcaRp >= minO then
-								-- Simulasikan modal rata-rata baru & pastikan benar-benar menurunkan modal >= 2% & prospek cuan > +3% saat pantul!
-								local addQty = dcaRp / curP
+								-- Simulasikan modal rata-rata baru (termasuk fee beli 0.3% resmi FlopApp!) & pastikan turun >= 2% & prospek cuan > +3%!
+								local addQty = (dcaRp * (1 - F.getFeeRate())) / curP
 								local newAvg = (modal + dcaRp) / (qty + addQty)
 								local avgDropPct = (1 - newAvg / avgModal) * 100
 								local upsideToTargetPct = newAvg > 0 and ((proj10 / newAvg - 1) * 100) or 0
@@ -3486,15 +3578,16 @@ function F.buildMarketPage(pMarket)
 	local posGrid = New("Frame", { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.4, BorderSizePixel = 0, Parent = detScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }) })
 	UI.posLbl = New("TextLabel", { Position = UDim2.fromOffset(8, 2), Size = UDim2.new(1, -16, 1, -4), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "Punya kamu: -", Parent = posGrid })
 
-	local aiBox = New("Frame", { LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 112), BackgroundColor3 = Color3.fromRGB(22, 32, 58), BackgroundTransparency = 0.18, BorderSizePixel = 0, Parent = detScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 10) }), New("UIStroke", { Thickness = 1, Color = T.Cyan, Transparency = 0.6 }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+	local aiBox = New("Frame", { LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 136), BackgroundColor3 = Color3.fromRGB(22, 32, 58), BackgroundTransparency = 0.18, BorderSizePixel = 0, Parent = detScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 10) }), New("UIStroke", { Thickness = 1, Color = T.Cyan, Transparency = 0.6 }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
 	UI.rekomBadge   = New("TextLabel", { Size = UDim2.new(1, 0, 0, 15), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "REKOMENDASI: MEMUAT...", Parent = aiBox })
-	UI.humanInfoLbl = New("TextLabel", { Position = UDim2.fromOffset(0, 17), Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Text, Text = "-", Parent = aiBox })
-	UI.aiVerdictLbl = New("TextLabel", { Position = UDim2.fromOffset(0, 44), Size = UDim2.new(1, 0, 1, -44), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Cyan, Text = "AI 9Router: Klik 'Tanya AI' untuk prediksi Rp +60d/+3m/+5m/+10m.", Parent = aiBox })
+	UI.humanInfoLbl = New("TextLabel", { Position = UDim2.fromOffset(0, 17), Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Text, Text = "-", Parent = aiBox })
+	UI.aiVerdictLbl = New("TextLabel", { Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, 0, 1, -42), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Cyan, Text = "Klik 'Analisa Fisika FLOP' (0ms murni pasar) atau 'Tanya AI 9Router'.", Parent = aiBox })
 
-	local aiBtnRow = New("Frame", { LayoutOrder = 5, Size = UDim2.new(1, 0, 0, 25), BackgroundTransparency = 1, Parent = detScroll })
-	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), Parent = aiBtnRow })
-	UI.btnAskOne   = New("TextButton", { Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = T.Cyan, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = T.Ink, Text = "Tanya AI 9Router (+60d Rp)", Parent = aiBtnRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
-	UI.btnScanTop3 = New("TextButton", { Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = T.Purple, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = Color3.new(1, 1, 1), Text = "Cari 3 Aset Terbaik (AI)", Parent = aiBtnRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	local aiBtnRow = New("Frame", { LayoutOrder = 5, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Parent = detScroll })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), Parent = aiBtnRow })
+	UI.btnPhysicsOne = New("TextButton", { Size = UDim2.new(0.38, -3, 1, 0), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = "Analisa Fisika FLOP", Parent = aiBtnRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	UI.btnAskOne     = New("TextButton", { Size = UDim2.new(0.35, -3, 1, 0), BackgroundColor3 = T.Cyan, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Ink, Text = "Tanya AI 9Router", Parent = aiBtnRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	UI.btnScanTop3   = New("TextButton", { Size = UDim2.new(0.27, -4, 1, 0), BackgroundColor3 = T.Purple, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = Color3.new(1, 1, 1), Text = "Top 3 (AI)", Parent = aiBtnRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
 
 	local shareRow = New("Frame", { LayoutOrder = 6, Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, Parent = detScroll })
 	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), Parent = shareRow })
@@ -4072,7 +4165,8 @@ function F.refreshDetail()
 	UI.humanInfoLbl.Text = info.humanReason .. " | Pasar: " .. tostring(ST.marketBreadth.regime or "-")
 
 	local aiV = ST.aiVerdictById[ST.selectedAsset]
-	if aiV and aiV.price60s then
+	local pv = F.computePhysicsVerdict(ST.selectedAsset, acc)
+	if ST.analysisViewMode == "ai" and aiV and aiV.price60s then
 		local aiLbl = (aiV.action == "BUY" and "BELI" or (aiV.action == "SELL" and "JUAL" or "TAHAN")) .. (aiV.isBottom and " [DASAR]" or "")
 		UI.aiVerdictLbl.Text = ("AI (%s): %s [%s|%s] • 60d %s %s (%+.1f%% | Rng %s-%s | Prob %d%%)\nProyeksi: +3m %s | +5m %s | +10m %s\nEntry: %s | TP: %s — %s"):format(
 			aiV.model or "AI", aiLbl, aiV.signalQuality or "-", aiV.regime or "-", aiV.next60sDir or "-",
@@ -4081,15 +4175,22 @@ function F.refreshDetail()
 			F.formatRp(aiV.entryRp or info.price), F.formatRp(aiV.tpRp or aiV.price10m or info.price), aiV.reason
 		)
 		UI.aiVerdictLbl.TextColor3 = (aiV.action == "BUY" or aiV.next60sDir == "NAIK") and T.Green or ((aiV.action == "SELL" or aiV.next60sDir == "DROP") and T.Red or T.Cyan)
-	else
-		local d60 = (info.forecast1m or 0) > 0.2 and "NAIK" or ((info.forecast1m or 0) < -0.2 and "DROP" or "DATAR")
-		UI.aiVerdictLbl.Text = ("Quant Telemetry [%s] • 60d: %s %s (Rng %s-%s)\n+3m %s | +5m %s | +10m %s | Entry %s -> TP %s\n%s"):format(
-			info.signalQuality or "SEDANG", d60, F.formatRp(info.projPrice1m or info.price),
-			F.formatRp(info.range60Low or info.price), F.formatRp(info.range60High or info.price),
-			F.formatRp(info.projPrice3m or info.price), F.formatRp(info.projPrice5m or info.price), F.formatRp(info.projPrice10m or info.price),
-			F.formatRp(info.entryRp or info.price), F.formatRp(info.tpRp or info.price),
-			F.trim(C.apiKey) ~= "" and "Klik 'Tanya AI 9Router (+60d Rp)' untuk analisa Hermes AI." or "Isi API Key di Pengaturan untuk analisa Hermes AI."
+	elseif ST.physicsReportById[ST.selectedAsset] and ST.physicsReportById[ST.selectedAsset].jam == ST.currentJam then
+		local pr = ST.physicsReportById[ST.selectedAsset]
+		UI.aiVerdictLbl.Text = pr.text
+		UI.aiVerdictLbl.TextColor3 = pr.color
+	elseif pv then
+		local actTxt = pv.canBuy and ("BELI %d%% (%s)"):format(pv.allocPct, F.formatRp(pv.estOrderRp)) or (pv.action .. " (0%)")
+		local line4 = pv.posNote ~= "" and pv.posNote or "Klik 'Analisa Fisika FLOP' untuk audit lengkap + Top 3 Pasar (0ms, non-AI)."
+		UI.aiVerdictLbl.Text = ("FISIKA FLOP [%s | Skor %d/100] -> %s • Suasana %s (Span %.1f%%)\n%s\nEntry <=%s | TP Cepat %s | TP Normal %s | +10m %s (Net %+.2f%%)\n%s"):format(
+			pv.tierTag, pv.physScore, actTxt, pv.suasana, pv.span12Pct,
+			pv.why,
+			F.formatRp(pv.idealEntry), F.formatRp(pv.tpFast), F.formatRp(pv.tpNormal),
+			F.formatRp(info.projPrice10m or info.price), pv.bestNetUpside, line4
 		)
+		UI.aiVerdictLbl.TextColor3 = pv.canBuy and T.Green or (pv.rPos >= 0.82 and T.Amber or T.Cyan)
+	else
+		UI.aiVerdictLbl.Text = "Klik 'Analisa Fisika FLOP' (0ms murni pasar) atau 'Tanya AI 9Router'."
 		UI.aiVerdictLbl.TextColor3 = T.Cyan
 	end
 	F.updateOrderPreview()
@@ -4423,15 +4524,69 @@ function F.refreshAllUI(forceAll)
 end
 
 ------------------- ACTIONS & LIFECYCLE -------------------
+-- Analisa Fisika FLOP Murni (0ms, 100% rumus pasar in-game + Top 3 peluang Saham/Kripto/Global, BUKAN AI!)
+function F.runPhysicsAudit(assetId)
+	local acc = F.getActiveAccount()
+	local kpi = F.computeKPIs()
+	local pv = F.computePhysicsVerdict(assetId, acc, kpi)
+	if not pv then
+		F.notify("Analisa Fisika FLOP", "Data pasar " .. tostring(assetId) .. " belum siap.", 3)
+		return nil
+	end
+
+	-- Pindai seluruh Saham/Kripto/Global untuk Top 3 peluang Fisika FLOP saat ini
+	local ranked = {}
+	for _, a in ipairs(F.getActiveAssets()) do
+		if a.jenis ~= "Valas" then
+			local p = F.computePhysicsVerdict(a.id, acc, kpi)
+			if p then table.insert(ranked, p) end
+		end
+	end
+	table.sort(ranked, function(x, y)
+		if x.canBuy ~= y.canBuy then return x.canBuy end
+		local sx = x.physScore + x.tier * 12
+		local sy = y.physScore + y.tier * 12
+		return sx > sy
+	end)
+	local topStrs = {}
+	for i = 1, math.min(3, #ranked) do
+		local r = ranked[i]
+		local tag = r.canBuy and ("BELI " .. r.allocPct .. "%") or ("<= " .. F.formatRp(r.idealEntry))
+		table.insert(topStrs, ("%d.%s(%d|%s)"):format(i, r.id, r.physScore, tag))
+	end
+
+	local actTxt = pv.canBuy
+		and ("BELI %d%% (%s)"):format(pv.allocPct, F.formatRp(pv.estOrderRp))
+		or (pv.action .. " (0%)")
+	local newsLine = (pv.qI and pv.qI.newsText) and ("Berita: " .. pv.qI.newsText) or ("Suasana: " .. pv.suasana)
+	local lastLine = (pv.posNote ~= "" and (pv.posNote .. " | ") or "") .. "Top Fisika: " .. table.concat(topStrs, " • ")
+
+	local reportTxt = ("FISIKA FLOP [%s | Skor %d/100] -> %s • %s (Span %.1f%%, Z %.2f)\n%s\nEntry <=%s | TP 12J %s | TP Normal %s | Net %+.2f%% (Fee %.2f%%)\n%s"):format(
+		pv.tierTag, pv.physScore, actTxt, newsLine, pv.span12Pct, pv.qI and pv.qI.zScore or 0,
+		pv.why,
+		F.formatRp(pv.idealEntry), F.formatRp(pv.tpFast), F.formatRp(pv.tpNormal),
+		pv.bestNetUpside, pv.rtFeePct, lastLine
+	)
+	local col = pv.canBuy and T.Green or (pv.rPos >= 0.82 and T.Amber or T.Lime)
+	ST.physicsReportById[assetId] = { jam = ST.currentJam, text = reportTxt, color = col, pv = pv }
+	ST.analysisViewMode = "physics"
+
+	F.pushLog(("Fisika FLOP %s: %s [Skor %d/100] — %s"):format(assetId, actTxt, pv.physScore, pv.why))
+	if ST.alive then F.refreshDetail() end
+	F.notify("Fisika FLOP (" .. assetId .. ")", ("%s [Skor %d/100] • %s"):format(actTxt, pv.physScore, pv.why), 6)
+	return pv
+end
+
 function F.fetchAiSync(assetId, intentLabel)
 	if ST.aiBusy then return nil end
 	ST.aiBusy = true
-	if UI.btnAskOne then UI.btnAskOne.Text = "Menganalisa " .. assetId .. "..." end
+	if UI.btnAskOne then UI.btnAskOne.Text = "Analisa " .. assetId .. "..." end
 	local v, err = F.query9Router(assetId, intentLabel)
 	ST.aiBusy = false
-	if UI.btnAskOne then UI.btnAskOne.Text = "Tanya AI 9Router (+60d Rp)" end
+	if UI.btnAskOne then UI.btnAskOne.Text = "Tanya AI 9Router" end
 	if v then
 		ST.aiVerdictById[assetId] = v
+		ST.analysisViewMode = "ai"
 		local lbl = v.action == "BUY" and "BELI" or (v.action == "SELL" and "JUAL" or "TAHAN")
 		F.pushLog(("AI (%s): %s -> %s | 60d: %s %s (%+.1f%%) | +5m %s"):format(
 			v.model, assetId, lbl, v.next60sDir or "-", F.formatRp(v.price60s or 0), v.pct60s or 0, F.formatRp(v.price5m or 0)
@@ -4492,8 +4647,12 @@ function F.bindActions()
 			F.notify("Smart Auto-Trade", "Scan & eksekusi selesai! Cek catatan bot.", 3)
 		end)
 	end)
+	bindClick(UI.btnPhysicsOne, function()
+		F.runPhysicsAudit(ST.selectedAsset)
+	end)
 	bindClick(UI.btnAskOne, function()
 		task.spawn(function()
+			ST.analysisViewMode = "ai"
 			local v = F.fetchAiSync(ST.selectedAsset)
 			if v then
 				F.notify("Sinyal AI (" .. ST.selectedAsset .. ")", ("60d: %s %s (%+.1f%%) | +5m %s | %s"):format(v.next60sDir or "-", F.formatRp(v.price60s or 0), v.pct60s or 0, F.formatRp(v.price5m or 0), v.reason), 6)
@@ -4738,9 +4897,9 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] Synced 12H Chart + Pure FLOP Physics Auto-Trade v5.9 (Anti-Pucuk-12J + Peak-12J Harvest + Eco Web) loaded!")
-F.pushLog("Terminal v5.9 aktif — Grafik 12J Sinkron Pasar + Auto-Trade 100% Fisika FLOP siap...")
-F.notify("FLOP Smart AI v5.9", "Aktif! Grafik 12J Sinkron + Fisika FLOP Anti-Pucuk & Fast Compound.", 4)
+print("[FlopAI] Pure FLOP Physics Audit + Edge Sizing v6.0 (0ms Fisika + Fee 0.6% Guard + Anti-Churn + Eco Web) loaded!")
+F.pushLog("Terminal v6.0 aktif — Analisa Fisika FLOP Murni + Edge Sizing & Anti-Churn siap...")
+F.notify("FLOP Smart AI v6.0", "Aktif! Tombol Analisa Fisika FLOP + Alokasi % Murni Fisika & Anti-Churn.", 4)
 
 -- Timer 60d berbasis RunService.Heartbeat (anti-beku, 0 Tween, 0.5d throttle, otomatis putus saat close)
 do
