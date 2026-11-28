@@ -1,6 +1,9 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v5.6 — PLAYERGUI ZERO-CAPABILITY + MOBILE TOUCH)
+--  FlopTradingAI_Standalone.lua (v5.7 — SMART AVG-DOWN + HIGH/MED FOCUS + ECO WEB)
 --  Glassmorphism FLOP Trading Terminal (4 Tab Sederhana)
+--  + Smart Average-Down v5.7: Rumus target newAvgModal vs Harga Normal
+--    & Proyeksi +10m + Validasi Sinkron AI 9Router + Fokus HIGH > MEDIUM
+--    (minimalisir LOW) + Cap Ekuitas Anti-Nyangkut + Auto-Exec Permanen
 --  + PlayerGui Fix v5.6: Root UI di PlayerGui (0 error "lacking capability
 --    Plugin" di callback Activated/Heartbeat/spawn) + F.isGuiAlive() aman
 --  + Mobile Touch Overhaul v5.5: Semua tombol pakai .Activated +
@@ -2696,22 +2699,22 @@ function F.decideAgenticBuy(qI, aiV, kpi)
 	local scoreAdj = (score >= 5 and 4 or (score == 4 and 2 or (score <= 2 and -2 or 0))) + (aiConfirms and 2 or 0)
 	local pct
 	if slotsLeft >= 6 then
-		-- Mode Multi-Aset Penuh (6..18 slot): HIGH 14-22%, MEDIUM 8-13%, LOW 5-8%
-		if tier == 3 then pct = math.clamp(math.floor(baseShare * 1.50 + scoreAdj + 0.5), 14, 22)
-		elseif tier == 2 then pct = math.clamp(math.floor(baseShare * 1.00 + scoreAdj + 0.5), 8, 13)
-		else pct = math.clamp(math.floor(baseShare * 0.65 + scoreAdj + 0.5), 5, 8)
+		-- Mode Multi-Aset v5.7 (Fokus HIGH & MEDIUM, minimalisir LOW): HIGH 16-26%, MEDIUM 10-16%, LOW 3-5%
+		if tier == 3 then pct = math.clamp(math.floor(baseShare * 1.65 + scoreAdj + 0.5), 16, 26)
+		elseif tier == 2 then pct = math.clamp(math.floor(baseShare * 1.15 + scoreAdj + 0.5), 10, 16)
+		else pct = math.clamp(math.floor(baseShare * 0.45 + scoreAdj * 0.5 + 0.5), 3, 5)
 		end
 	elseif slotsLeft >= 2 then
-		-- Mode Sisa 2..5 Slot: proporsional sambil tetap jaga rasio HIGH > MEDIUM > LOW
-		if tier == 3 then pct = math.clamp(math.floor(baseShare * 1.35 + scoreAdj + 0.5), 18, slotsLeft <= 2 and 55 or 36)
-		elseif tier == 2 then pct = math.clamp(math.floor(baseShare * 1.00 + scoreAdj + 0.5), 12, slotsLeft <= 2 and 42 or 26)
-		else pct = math.clamp(math.floor(baseShare * 0.70 + scoreAdj + 0.5), 8, slotsLeft <= 2 and 28 or 18)
+		-- Mode Sisa 2..5 Slot: fokus besar di HIGH & MEDIUM, LOW dibatasi ketat 5-10%
+		if tier == 3 then pct = math.clamp(math.floor(baseShare * 1.45 + scoreAdj + 0.5), 20, slotsLeft <= 2 and 58 or 38)
+		elseif tier == 2 then pct = math.clamp(math.floor(baseShare * 1.05 + scoreAdj + 0.5), 14, slotsLeft <= 2 and 44 or 28)
+		else pct = math.clamp(math.floor(baseShare * 0.45 + scoreAdj * 0.5 + 0.5), 5, 10)
 		end
 	else
 		-- Slot terakhir (slotsLeft == 1)
-		if tier == 3 then pct = math.clamp(65 + scoreAdj * 2, 45, 85)
-		elseif tier == 2 then pct = math.clamp(50 + scoreAdj * 2, 35, 65)
-		else pct = math.clamp(35 + scoreAdj * 2, 20, 45)
+		if tier == 3 then pct = math.clamp(68 + scoreAdj * 2, 48, 85)
+		elseif tier == 2 then pct = math.clamp(52 + scoreAdj * 2, 36, 68)
+		else pct = math.clamp(16 + scoreAdj, 8, 22)
 		end
 	end
 
@@ -2744,16 +2747,16 @@ function F.calcOrderRp(kpi, pctOverride, allowFullAllIn, isDca, assetSifat)
 	local siapPakai = math.min(saldoTunai, math.max(minO, math.floor(saldoTunai * (1 - reserveRate))))
 	local nominal = pct >= 100 and siapPakai or math.floor(siapPakai * (pct / 100))
 
-	-- Batas konsentrasi ekuitas per Tier Risiko di mode Agentic (HIGH > MEDIUM > LOW)
+	-- Batas konsentrasi ekuitas per Tier Risiko di mode Agentic (v5.7: fokus HIGH<=30%, MED<=20%, minimalisir LOW<=6%)
 	if C.sizingMode == "agentic" and not isDca and kpi and (kpi.totalVal or 0) > minO * 3 then
 		local tier = F.getRiskTier(assetSifat or "sedang")
 		local eqCapPct
 		if slotsLeft >= 6 then
-			eqCapPct = tier == 3 and 0.28 or (tier == 2 and 0.18 or 0.12)
+			eqCapPct = tier == 3 and 0.30 or (tier == 2 and 0.20 or 0.06)
 		elseif slotsLeft >= 2 then
-			eqCapPct = tier == 3 and 0.38 or (tier == 2 and 0.28 or 0.20)
+			eqCapPct = tier == 3 and 0.40 or (tier == 2 and 0.30 or 0.10)
 		else
-			eqCapPct = 0.60
+			eqCapPct = tier == 1 and 0.15 or 0.60
 		end
 		local eqCapRp = math.floor(kpi.totalVal * eqCapPct)
 		if eqCapRp >= minO then
@@ -2781,10 +2784,16 @@ function F.getBestBuyCandidates(acc, st)
 			local cooled = (ST.currentJam - (ST.lastTradeTick[a.id] or -999)) >= 2
 			local qI = ST.analysisById[a.id]
 			if owned <= 0 and cooled and qI and not qI.isFallingKnife and qI.regime ~= "SHOCK_DOWN" then
+				local tier = F.getRiskTier(a.sifat)
 				local jalurDasar = qI.isBottomRebound or ((qI.expectedEdge or 0) >= 1.0 and (qI.action == "BUY" or qI.zScore <= st.maxZ or qI.diskonPct >= 3.5 or (qI.newsText and qI.newsText:sub(1, 1) == "-")))
 				local jalurGrafikRendah = qI.isChartLowBounce
 				local jalurBreakout = F.isBreakoutValid(qI)
-				if jalurDasar or jalurGrafikRendah or jalurBreakout then
+				-- Fokus v5.7: LOW RISK hanya diambil bila benar-benar diskon dalam (>=10% / Bottom Rebound kuat)!
+				if tier == 1 then
+					if qI.isBottomRebound or (qI.diskonPct or 0) >= 10.0 or (qI.isChartLowBounce and (qI.score or 0) >= 75) then
+						table.insert(out, qI)
+					end
+				elseif jalurDasar or jalurGrafikRendah or jalurBreakout then
 					table.insert(out, qI)
 				end
 			end
@@ -2804,55 +2813,134 @@ function F.getBestBuyCandidates(acc, st)
 	return out
 end
 
--- Evaluasi Smart Average-Down Terukur (Prioritas HIGH > MEDIUM > LOW, dibatasi 20-35% saat masih ada slot kosong!)
+-- Smart Average-Down v5.7:
+-- 1. Deteksi posisi beli ketinggian (avgModal > harga normal/dasar) & jatuh dalam
+-- 2. Rumus aljabar target newAvgModal agar langsung profit tebal saat grafik meroket ke Normal/+10m
+-- 3. Fokus ketat HIGH RISK > MEDIUM RISK, minimalisir LOW RISK + batas konsentrasi ekuitas anti-nyangkut!
 function F.evaluateAverageDown(acc, kpi)
 	local out = {}
 	if not C.allowDca or not acc or type(acc.aset) ~= "table" then return out end
-	local maxPos = F.getMaxPositions()
-	local slotsLeft = math.max(0, maxPos - ((kpi and kpi.posCount) or 0))
+	local minO = (ST.PasarData and ST.PasarData.MIN_ORDER) or 1000
+	local saldoTunai = math.max(0, math.floor(tonumber(kpi and kpi.saldo) or 0))
+	if saldoTunai < minO then return out end
+	local totalEq = math.max(saldoTunai, tonumber(kpi and kpi.totalVal) or saldoTunai)
+	local siapKas = math.max(minO, math.floor(saldoTunai * 0.90)) -- selalu sisakan 10% kas cadangan
+
 	for id, qtyRaw in pairs(acc.aset) do
 		local qty = tonumber(qtyRaw) or 0
 		if qty > 0 then
 			local meta = ST.ASET_BY_ID[id]
 			local qI = ST.analysisById[id]
 			if meta and meta.jenis ~= "Valas" and qI and not qI.isFallingKnife and qI.regime ~= "SHOCK_DOWN" then
+				local tier = F.getRiskTier(meta.sifat) -- 3=HIGH, 2=MED, 1=LOW
 				local modal = (acc.modal and tonumber(acc.modal[id])) or 0
 				local avgModal = modal / qty
-				local curP = qI.price or F.getAssetPrice(id) or 0
+				local buyP, sellP = F.getBuySellPrice(id)
+				local curP = buyP or qI.price or F.getAssetPrice(id) or 0
+				local dasar = tonumber(meta.dasar) or 0
+
 				if avgModal > 0 and curP > 0 and curP < avgModal then
 					local dropFromAvgPct = (1 - curP / avgModal) * 100
+					local isOverNormal = dasar > 0 and (avgModal > dasar * 1.03)
+					local belowOrNearNormal = dasar > 0 and (curP <= dasar * 1.04)
+
 					local lastPrice = ST.lastDcaPrice[id]
-					local fellAgain = (not lastPrice) or (curP <= lastPrice * 0.85)
+					local fellAgain = (not lastPrice) or (curP <= lastPrice * 0.88)
 					local cooled = (ST.currentJam - (ST.lastDcaTick[id] or -999)) >= 3
+
 					local aiV = ST.aiVerdictById[id]
 					local aiFresh = aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2
-					local aiOk = aiFresh and (aiV.isBottom or aiV.action == "BUY" or aiV.forecast5m == "MEROKET" or aiV.next60sDir == "NAIK")
-					local aiDrop = aiFresh and ((aiV.next60sDir == "DROP" and (aiV.pct60s or 0) <= -1.0 and aiV.confidence >= 68) or aiV.forecast5m == "DROP" or (aiV.action == "SELL" and aiV.confidence >= 68))
-					local readyBounce = qI.isBottomRebound or qI.isChartLowBounce or (qI.forecast5m or 0) >= 1.5 or (qI.forecast10m or 0) >= 3.0 or aiOk
+					local aiNoise = aiFresh and aiV.signalQuality == "NOISE_SKIP"
+					local aiOk = aiFresh and (not aiNoise) and (aiV.isBottom or aiV.action == "BUY" or aiV.forecast5m == "MEROKET" or aiV.next60sDir == "NAIK")
+					local aiDrop = aiFresh and ((aiV.next60sDir == "DROP" and (aiV.pct60s or 0) <= -0.9 and aiV.confidence >= 65) or aiV.forecast5m == "DROP" or (aiV.action == "SELL" and aiV.confidence >= 65))
 
-					if dropFromAvgPct >= 15 and readyBounce and not aiDrop and (cooled or fellAgain) then
-						local tier = F.getRiskTier(meta.sifat)
-						local pct = slotsLeft > 0 and (tier == 3 and 25 or 18) or (tier == 3 and 40 or 28)
-						if dropFromAvgPct >= 40 or (dropFromAvgPct >= 30 and (qI.isBottomRebound or aiOk)) then
-							pct = slotsLeft > 0 and (tier == 3 and 35 or 25) or (tier == 3 and 60 or 42)
-						elseif dropFromAvgPct >= 25 then
-							pct = slotsLeft > 0 and (tier == 3 and 30 or 22) or (tier == 3 and 50 or 35)
+					local readyBounce = qI.isBottomRebound
+						or qI.isChartLowBounce
+						or ((qI.chg1t or 0) >= 0.25 and (qI.rsi or 50) <= 48)
+						or (qI.forecast5m or 0) >= 1.2
+						or (qI.forecast10m or 0) >= 2.5
+						or aiOk
+
+					-- Ambang jatuh adaptif per Tier & kondisi AvgModal vs Normal:
+					-- HIGH/MED yang beli di atas normal (avgModal > dasar): mulai rescue di -8% saat harga sudah <= normal!
+					-- LOW RISK diminimalisir: wajib jatuh >= 22% DAN di bawah harga normal (<0.95*dasar)!
+					local triggerOk = false
+					local modeTag = "AvgDown"
+					if tier == 1 then
+						triggerOk = dropFromAvgPct >= 22 and (dasar <= 0 or curP <= dasar * 0.95) and (qI.isBottomRebound or aiOk)
+						modeTag = "LowDeepRescue"
+					else
+						local minDeep = tier == 3 and 13 or 15
+						if isOverNormal and belowOrNearNormal and dropFromAvgPct >= 8 then
+							triggerOk = true
+							modeTag = "Rescue>Normal"
+						elseif dropFromAvgPct >= minDeep then
+							triggerOk = true
+							modeTag = "DeepDip"
 						end
-						if C.sizingMode == "manual" then pct = math.clamp(math.floor(C.orderPct or 25), 15, 65) end
-						table.insert(out, {
-							id = id, avgModal = avgModal, curPrice = curP, dropPct = dropFromAvgPct,
-							pct = pct, tier = tier, sifat = meta.sifat, qI = qI,
-						})
+					end
+
+					if triggerOk and readyBounce and not aiDrop and (cooled or fellAgain) then
+						-- Batas konsentrasi total per aset (termasuk modal lama!) agar tidak ALL-IN 1 koin nyangkut
+						local maxEqCapPct = tier == 3 and 0.35 or (tier == 2 and 0.24 or 0.09)
+						local curVal = qty * (sellP or curP)
+						local curExposure = math.max(modal, curVal)
+						local roomRp = math.floor(totalEq * maxEqCapPct - curExposure)
+
+						if roomRp >= minO then
+							-- Target pantulan realistis: maksimal antara Harga Normal, Proyeksi Quant +10m, & AI +10m
+							local proj10 = math.max(
+								tonumber(qI.projPrice10m) or 0,
+								(aiFresh and tonumber(aiV.price10m)) or 0,
+								dasar,
+								curP * 1.08
+							)
+							-- Target modal rata-rata baru: minimal 5% di bawah target pantulan ATAU tarik 50% lebih dekat ke harga kini
+							local targetAvg = math.min(proj10 * 0.945, curP + (avgModal - curP) * 0.50)
+							targetAvg = math.max(curP * 1.015, math.min(avgModal * 0.96, targetAvg))
+
+							-- Rumus eksak aljabar modal yang dibutuhkan agar rata-rata turun ke targetAvg:
+							local denom = (targetAvg / curP) - 1
+							local idealRp = denom > 0.005 and math.floor((modal - targetAvg * qty) / denom) or math.floor(modal * 0.8)
+							idealRp = math.max(minO, idealRp)
+
+							-- Batasi juga per sekali tembak sesuai Tier (HIGH max 35% kas, MED max 24% kas, LOW max 10% kas)
+							local maxCashPct = tier == 3 and 0.35 or (tier == 2 and 0.24 or 0.10)
+							if dropFromAvgPct >= 30 and tier >= 2 then maxCashPct += 0.10 end
+							local capCashRp = math.floor(siapKas * maxCashPct)
+							local dcaRp = math.min(idealRp, roomRp, capCashRp, siapKas)
+							if C.sizingMode == "manual" then
+								dcaRp = math.min(roomRp, math.floor(siapKas * math.clamp(C.orderPct or 25, 10, 60) / 100))
+							end
+
+							if dcaRp >= minO then
+								-- Simulasikan modal rata-rata baru & pastikan benar-benar menurunkan modal >= 2% & prospek cuan > +3% saat pantul!
+								local addQty = dcaRp / curP
+								local newAvg = (modal + dcaRp) / (qty + addQty)
+								local avgDropPct = (1 - newAvg / avgModal) * 100
+								local upsideToTargetPct = newAvg > 0 and ((proj10 / newAvg - 1) * 100) or 0
+
+								if avgDropPct >= 2.0 and upsideToTargetPct >= 3.0 then
+									local priorityScore = (tier * 45)
+										+ (isOverNormal and 25 or 0)
+										+ math.min(40, dropFromAvgPct)
+										+ math.min(20, upsideToTargetPct * 0.6)
+										+ (aiOk and 12 or 0)
+									table.insert(out, {
+										id = id, avgModal = avgModal, newAvg = newAvg, avgDropPct = avgDropPct,
+										curPrice = curP, dasar = dasar, proj10 = proj10, upsidePct = upsideToTargetPct,
+										dropPct = dropFromAvgPct, dcaRp = dcaRp, tier = tier, sifat = meta.sifat,
+										modeTag = modeTag, isOverNormal = isOverNormal, priorityScore = priorityScore, qI = qI,
+									})
+								end
+							end
+						end
 					end
 				end
 			end
 		end
 	end
-	table.sort(out, function(a, b)
-		local sa = a.dropPct + a.tier * 10
-		local sb = b.dropPct + b.tier * 10
-		return sa > sb
-	end)
+	table.sort(out, function(a, b) return a.priorityScore > b.priorityScore end)
 	return out
 end
 
@@ -3087,20 +3175,56 @@ function F.runAutoTrade(isManualTrigger)
 			end
 		end
 
-		-- TAHAP 3: SMART AVERAGE-DOWN TERUKUR (Prioritas HIGH > MEDIUM > LOW, setelah slot aset baru diproses!)
+		-- TAHAP 3: SMART AVERAGE-DOWN v5.7 (Rumus Target NewAvgModal + Validasi Sinkron AI 9Router + Fokus HIGH > MEDIUM)
 		if C.allowDca and kpi.saldo >= 1000 then
 			local avgDownList = F.evaluateAverageDown(acc, kpi)
-			if #avgDownList > 0 then
-				local topD = avgDownList[1]
-				if beliBaru == 0 or topD.dropPct >= 25 then
-					F.triggerBgAiValidation(topD.id, "AvgDown")
-					local rp = F.calcOrderRp(kpi, topD.pct, false, true, topD.sifat)
-					if rp >= 1000 then
-						local why = ("Smart Avg-Down -%.0f%% dr Modal %s -> %s (%d%%)"):format(topD.dropPct, F.formatRp(topD.avgModal), F.formatRp(topD.curPrice), topD.pct)
-						ST.agentThought = ("SEROK AVG-DOWN %s (-%.0f%% dr %s) -> %d%% (%s)"):format(topD.id, topD.dropPct, F.formatRp(topD.avgModal), topD.pct, F.formatRp(rp))
-						if F.executeBuy(topD.id, rp, why, true) then
-							ST.lastDcaTick[topD.id] = ST.currentJam
-							ST.lastDcaPrice[topD.id] = topD.curPrice
+			local dcaDoneThisScan = 0
+			local maxDcaPerScan = beliBaru == 0 and 2 or 1
+			for _, topD in ipairs(avgDownList) do
+				if dcaDoneThisScan >= maxDcaPerScan or kpi.saldo < 1000 then break end
+				if beliBaru == 0 or topD.isOverNormal or topD.dropPct >= 20 then
+					-- Validasi Sinkron AI 9Router SEBELUM serok jika API Key terisi & verdict belum segar!
+					local aiAllow = true
+					local aiNote = "Quant"
+					if F.trim(C.apiKey) ~= "" then
+						local aiV = ST.aiVerdictById[topD.id]
+						if (not aiV) or (not aiV.jam) or (ST.currentJam - aiV.jam) > 2 then
+							if not ST.aiBusy then
+								aiV = F.fetchAiSync(topD.id)
+								task.wait(0.2)
+							end
+						end
+						if aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2 then
+							local aiBlocks = aiV.signalQuality == "NOISE_SKIP"
+								or aiV.regime == "SHOCK_DOWN"
+								or aiV.forecast5m == "DROP"
+								or (aiV.next60sDir == "DROP" and (aiV.pct60s or 0) <= -0.8 and (aiV.confidence or 0) >= 62)
+								or (aiV.action == "SELL" and (aiV.confidence or 0) >= 65)
+							if aiBlocks then
+								aiAllow = false
+								F.pushLog(("Tunda Avg-Down %s — ditahan AI 9Router (%s | 60d:%s | %s)"):format(topD.id, tostring(aiV.action), tostring(aiV.next60sDir), tostring(aiV.signalQuality)))
+							else
+								aiNote = "AI:" .. tostring(aiV.action or "OK") .. " " .. tostring(aiV.next60sDir or "")
+							end
+						end
+					end
+
+					if aiAllow then
+						local rp = math.min(topD.dcaRp, math.floor(kpi.saldo * 0.90))
+						if rp >= 1000 then
+							local rTag = topD.tier == 3 and "HIGH" or (topD.tier == 2 and "MED" or "LOW")
+							local why = ("Avg-Down v5.7 [%s|%s] Modal %s -> %s (-%.1f%%) | Target %s (+%.1f%%) [%s]"):format(
+								rTag, topD.modeTag, F.formatRp(topD.avgModal), F.formatRp(topD.newAvg), topD.avgDropPct,
+								F.formatRp(topD.proj10), topD.upsidePct, aiNote
+							)
+							ST.agentThought = ("AVG-DOWN %s [%s]: %s -> %s (+%.0f%% ke TP)"):format(topD.id, rTag, F.formatRp(topD.avgModal), F.formatRp(topD.newAvg), topD.upsidePct)
+							if F.executeBuy(topD.id, rp, why, true) then
+								dcaDoneThisScan += 1
+								ST.lastDcaTick[topD.id] = ST.currentJam
+								ST.lastDcaPrice[topD.id] = topD.curPrice
+								acc = F.getActiveAccount(); kpi = F.computeKPIs()
+								task.wait(0.35)
+							end
 						end
 					end
 				end
@@ -4566,9 +4690,9 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] PlayerGui Zero-Capability + Mobile Touch v5.6 (PlayerGui + .Activated + Row Pool + Timeout 5d + Tier HIGH>MED>LOW + Hermes) loaded!")
-F.pushLog("Terminal v5.6 aktif — PlayerGui (0 capability err) + Mobile Touch + Sync siap...")
-F.notify("FLOP Smart AI v5.6", "Aktif! PlayerGui Anti-PluginErr + Mobile Touch + Zero-Blank siap.", 4)
+print("[FlopAI] Smart Avg-Down v5.7 + PlayerGui + Eco Web Sync + Auto-Exec Permanen loaded!")
+F.pushLog("Terminal v5.7 aktif — Smart Avg-Down (HIGH>MED) + Eco Web + Auto-Exec siap...")
+F.notify("FLOP Smart AI v5.7", "Aktif! Smart Avg-Down v5.7 + Fokus HIGH/MED + Auto-Exec siap.", 4)
 
 -- Timer 60d berbasis RunService.Heartbeat (anti-beku, 0 Tween, 0.5d throttle, otomatis putus saat close)
 do
