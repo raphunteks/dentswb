@@ -62,6 +62,11 @@ local C = {
 	webhookOnRank     = true,
 	reportIntervalMin = 20,
 
+	-- Web Monitor 2-Arah (Next.js + Upstash Redis)
+	webMonitorUrl     = "",            -- Contoh: https://domain-anda.vercel.app/api/ingest
+	webMonitorKey     = "",            -- Sama dengan BOT_INGEST_KEY di Vercel Env
+	webMonitorEnabled = false,
+
 	-- Auto-Run saat Reconnect (tanpa Anti-AFK)
 	autoRunReconnect  = true,
 	autoRejoinOnError = false,
@@ -256,6 +261,9 @@ local ST = {
 	tickQueued       = false,
 	reconnectArmed   = false,
 	rejoinTriggered  = false,
+	webSyncBusy      = false,
+	lastWebSyncTs    = 0,
+	webCmdReceipts   = {},
 }
 
 for _, a in ipairs(ST.ASET_LIST) do
@@ -498,8 +506,8 @@ end
 function F.loadConfig()
 	local sv = F.loadJson(CONFIG_FILE)
 	if type(sv) ~= "table" then return end
-	for _, k in ipairs({ "baseUrl", "apiKey", "webhookUrl", "webhookName", "reconnectSource", "brainMode", "stylePreset", "assetGroup", "sizingMode" }) do
-		if type(sv[k]) == "string" and (k == "apiKey" or sv[k] ~= "") then C[k] = sv[k] end
+	for _, k in ipairs({ "baseUrl", "apiKey", "webhookUrl", "webhookName", "webMonitorUrl", "webMonitorKey", "reconnectSource", "brainMode", "stylePreset", "assetGroup", "sizingMode" }) do
+		if type(sv[k]) == "string" and (k == "apiKey" or k == "webMonitorUrl" or k == "webMonitorKey" or sv[k] ~= "") then C[k] = sv[k] end
 	end
 	if C.brainMode ~= "fast" and C.brainMode ~= "ai" then C.brainMode = "fast" end
 	if C.sizingMode ~= "agentic" and C.sizingMode ~= "manual" then C.sizingMode = "agentic" end
@@ -513,7 +521,7 @@ function F.loadConfig()
 		if #cleanM > 0 then C.models = cleanM end
 	end
 
-	for _, k in ipairs({ "webhookEnabled", "webhookOnTrade", "webhookOnRank", "autoRunReconnect", "autoRejoinOnError", "autoTrade", "paperTrade", "autoTopUp", "autoRotateStale", "noSellAtLoss", "allowDca" }) do
+	for _, k in ipairs({ "webhookEnabled", "webhookOnTrade", "webhookOnRank", "webMonitorEnabled", "autoRunReconnect", "autoRejoinOnError", "autoTrade", "paperTrade", "autoTopUp", "autoRotateStale", "noSellAtLoss", "allowDca" }) do
 		if type(sv[k]) == "boolean" then C[k] = sv[k] end
 	end
 	local bounds = {
@@ -877,6 +885,253 @@ function F.sendDiscord(title, description, colorDec, fields)
 		return false, "HTTP " .. tostring(code)
 	end
 	return false, tostring(res)
+end
+
+------------------- WEB MONITOR SYNC 2-ARAH (NEXT.JS + UPSTASH REDIS) -------------------
+function F.execRemoteCommand(cmd)
+	if type(cmd) ~= "table" or type(cmd.type) ~= "string" then return end
+	local cid = tostring(cmd.id or tostring(os.time()))
+	local ctype = cmd.type
+	local pl = type(cmd.payload) == "table" and cmd.payload or {}
+	local okRun, msg = false, "Perintah tidak dikenal"
+
+	local okP, errP = pcall(function()
+		if ctype == "TOGGLE_AUTO" then
+			C.autoTrade = (pl.enabled ~= nil) and (pl.enabled == true) or (not C.autoTrade)
+			F.saveConfig(); if F.syncControls then F.syncControls() end
+			okRun = true; msg = "Auto-Trade -> " .. (C.autoTrade and "AKTIF" or "MATI")
+		elseif ctype == "SET_PAPER" then
+			C.paperTrade = (pl.enabled ~= nil) and (pl.enabled == true) or (not C.paperTrade)
+			if C.paperTrade and not ST.paperAkun then F.loadPaper() end
+			F.saveConfig(); if F.syncControls then F.syncControls() end
+			okRun = true; msg = "Mode -> " .. (C.paperTrade and "LATIHAN" or "AKUN ASLI")
+		elseif ctype == "TOGGLE_NO_SELL_LOSS" then
+			C.noSellAtLoss = (pl.enabled ~= nil) and (pl.enabled == true) or (not C.noSellAtLoss)
+			F.saveConfig(); if F.syncControls then F.syncControls() end
+			okRun = true; msg = "Anti-Jual Minus -> " .. (C.noSellAtLoss and "AKTIF" or "MATI")
+		elseif ctype == "SCAN_NOW" then
+			F.runAutoTrade(true)
+			okRun = true; msg = "Scan & Auto-Trade manual dijalankan"
+		elseif ctype == "REFRESH_AKUN" then
+			local synced = F.refreshAkun(false)
+			okRun = synced; msg = synced and "Akun FLOP tersinkron" or tostring(ST.lastSyncErr or "Gagal sync")
+		elseif ctype == "PANIC_SELL" then
+			F.refreshAkun(true)
+			local acc = F.getActiveAccount()
+			local sold = 0
+			for id, qty in pairs((acc and acc.aset) or {}) do
+				if type(qty) == "number" and qty > 0 then
+					if F.executeSellUnit(id, qty, true, "Remote Panic Sell", false) then sold += 1 end
+					task.wait(0.25)
+				end
+			end
+			okRun = true; msg = "Panic Sell selesai (" .. sold .. " aset dijual)"
+		elseif ctype == "SELL_ASSET" then
+			local aid = tostring(pl.assetId or "")
+			local acc = F.getActiveAccount()
+			local qty = (acc and acc.aset and tonumber(acc.aset[aid])) or 0
+			if aid ~= "" and qty > 0 then
+				local okS, mS = F.executeSellUnit(aid, qty, true, "Remote Web Sell", false)
+				okRun = okS; msg = okS and ("Berhasil jual " .. aid) or tostring(mS)
+			else
+				okRun = false; msg = "Tidak memiliki aset " .. aid
+			end
+		elseif ctype == "TOP_UP" or ctype == "WITHDRAW" then
+			local rp = math.floor(tonumber(pl.amountRp) or 0)
+			if rp >= 1000 then
+				local okW, mW = F.executeWallet(ctype == "TOP_UP" and "isi" or "tarik", rp)
+				okRun = okW; msg = okW and ((ctype == "TOP_UP" and "Top Up +" or "Tarik ") .. F.formatRp(rp)) or tostring(mW)
+			else
+				okRun = false; msg = "Nominal minimal Rp1.000"
+			end
+		elseif ctype == "ASK_AI" then
+			local aid = tostring(pl.assetId or ST.selectedAsset or "SNDL")
+			local v = F.fetchAiSync(aid)
+			okRun = v ~= nil; msg = v and ("AI " .. aid .. ": " .. tostring(v.action)) or "Analisa AI gagal/sibuk"
+		end
+	end)
+
+	if not okP then okRun = false; msg = "Err: " .. tostring(errP):sub(1, 60) end
+	F.pushLog(("[WEB CMD] %s -> %s"):format(ctype, msg))
+	table.insert(ST.webCmdReceipts, 1, { id = cid, type = ctype, ok = okRun, message = msg, doneAt = os.time() })
+	while #ST.webCmdReceipts > 15 do table.remove(ST.webCmdReceipts) end
+	if ST.alive then pcall(F.refreshAllUI, false) end
+end
+
+function F.pushWebSnapshot()
+	if not C.webMonitorEnabled then return false end
+	local url = F.trim(C.webMonitorUrl)
+	if url == "" then return false end
+	local req = F.getHttpRequest()
+	if not req then return false end
+
+	local acc = F.getActiveAccount()
+	local kpi = F.computeKPIs()
+	local ri  = F.computeRankInfo(kpi)
+
+	local holdings = {}
+	if acc and type(acc.aset) == "table" then
+		for id, qtyRaw in pairs(acc.aset) do
+			local qty = tonumber(qtyRaw) or 0
+			if qty > 0 then
+				local meta = ST.ASET_BY_ID[id] or { id = id, nama = id, jenis = "Aset", sifat = "sedang" }
+				local _, sp = F.getBuySellPrice(id)
+				local price = sp or F.getAssetPrice(id) or 0
+				local val = qty * price
+				local modal = (acc.modal and tonumber(acc.modal[id])) or val
+				local pnl = val - modal
+				local tier = meta.sifat == "liar" and "HIGH" or (meta.sifat == "sedang" and "MED" or "LOW")
+				table.insert(holdings, {
+					id = id, nama = meta.nama or id, jenis = meta.jenis or "Aset", tier = tier,
+					qty = qty, avgModal = qty > 0 and (modal / qty) or 0, price = price,
+					value = val, pnlRp = pnl, pnlPct = modal > 0 and (pnl / modal * 100) or 0,
+				})
+			end
+		end
+	end
+
+	local market = {}
+	for _, a in ipairs(F.getActiveAssets()) do
+		local info = ST.analysisById[a.id]
+		local aiV  = ST.aiVerdictById[a.id]
+		local fwd, fwdConf = F.predictForward(a.id)
+		local rawH = ST.hargaMap[a.id] or {}
+		local slimH = {}
+		local startI = math.max(1, #rawH - 23)
+		for i = startI, #rawH do table.insert(slimH, tonumber(rawH[i]) or 0) end
+		local tier = a.sifat == "liar" and "HIGH" or (a.sifat == "sedang" and "MED" or "LOW")
+		table.insert(market, {
+			id = a.id, nama = a.nama or a.id, jenis = a.jenis or "Aset", tier = tier,
+			price = (info and info.price) or F.getAssetPrice(a.id) or a.dasar or 0,
+			dasar = a.dasar or 0,
+			chg12h = (info and info.chg12h) or 0,
+			diskonPct = (info and info.diskonPct) or 0,
+			score = (info and info.score) or 50,
+			confidence = fwdConf or 50,
+			signal = (fwd == "NAIK" or fwd == "DROP") and fwd or "HOLD",
+			regime = (info and info.regime) or "CHOP",
+			signalQuality = (aiV and aiV.signalQuality) or (info and info.signalQuality) or "SEDANG",
+			probUp60 = (aiV and aiV.probUp60) or (info and info.probUp60) or 50,
+			proj1m = (aiV and aiV.price60s) or (info and info.projPrice1m) or 0,
+			proj3m = (aiV and aiV.price3m) or (info and info.projPrice3m) or 0,
+			proj5m = (aiV and aiV.price5m) or (info and info.projPrice5m) or 0,
+			proj10m = (aiV and aiV.price10m) or (info and info.projPrice10m) or 0,
+			range60Low = (aiV and aiV.range60Low) or (info and info.range60Low) or 0,
+			range60High = (aiV and aiV.range60High) or (info and info.range60High) or 0,
+			entryRp = (aiV and aiV.entryRp) or (info and info.entryRp) or 0,
+			tpRp = (aiV and aiV.tpRp) or (info and info.tpRp) or 0,
+			reason = (aiV and aiV.reason) or (info and info.humanReason) or "",
+			aiModel = aiV and aiV.model or nil,
+			aiAction = aiV and aiV.action or nil,
+			history = slimH,
+		})
+	end
+
+	local history = {}
+	local rawRiw = (acc and acc.riwayat) or {}
+	for i = 1, math.min(25, #rawRiw) do
+		local tx = rawRiw[i]
+		table.insert(history, { j = tostring(tx.j or "?"), id = tx.id and tostring(tx.id) or nil, rp = tonumber(tx.rp) or 0, q = tonumber(tx.q), h = tonumber(tx.h), t = tonumber(tx.t) or 0 })
+	end
+
+	local news = {}
+	for i = 1, math.min(12, #ST.beritaList) do
+		local b = ST.beritaList[i]
+		table.insert(news, { id = tostring(b.id or "?"), a = tonumber(b.a) or 0, p = tonumber(b.p) or 0, alasan = F.getBeritaAlasan(b), n = b.n })
+	end
+
+	local sultan = {}
+	for i, r in ipairs(ri.board or {}) do
+		if i > 10 then break end
+		table.insert(sultan, { rank = i, id = r.id or i, nama = tostring(r.nama or "?"), nilai = tonumber(r.nilai) or 0, isMe = (r.id == S.LocalPlayer.UserId) })
+	end
+
+	local hrPct, hrN = F.getAi60sHitRate()
+	local b = ST.hermesBrain
+	local recentLessons = {}
+	if b and type(b.lessons) == "table" then
+		for i = 1, math.min(8, #b.lessons) do
+			local ls = b.lessons[i]
+			table.insert(recentLessons, type(ls) == "string" and ls or tostring(ls.note or ls.id or ""))
+		end
+	end
+
+	local logs = {}
+	for i = 1, math.min(40, #ST.activityLogs) do table.insert(logs, ST.activityLogs[i]) end
+
+	local receiptsOut = ST.webCmdReceipts
+	ST.webCmdReceipts = {}
+
+	local body = S.HttpService:JSONEncode({
+		accountId = tostring(S.LocalPlayer.UserId),
+		displayName = S.LocalPlayer.Name,
+		userId = S.LocalPlayer.UserId,
+		timestamp = os.time(),
+		kpi = {
+			isSynced = kpi.isSynced, totalVal = kpi.totalVal, saldo = kpi.saldo, dompet = F.getWalletUang(),
+			assetVal = kpi.assetVal, pnl12h = kpi.pnl12h, pnl12hPct = kpi.pnl12hPct,
+			netProfit = kpi.netProfit, netPct = kpi.netPct, masuk = kpi.masuk,
+			posCount = kpi.posCount, maxPositions = F.getMaxPositions(),
+			sessionDelta = kpi.sessionDelta, sessionWins = ST.sessionWins, sessionLosses = ST.sessionLosses,
+			myRank = ri.myRank, top10Gap = ri.top10Gap, top1Gap = ri.top1Gap, top1Name = ri.top1Name,
+		},
+		bot = {
+			autoTrade = C.autoTrade, paperTrade = C.paperTrade, noSellAtLoss = C.noSellAtLoss,
+			stylePreset = C.stylePreset, sisaDetik = F.getSisaDetik(), currentJam = ST.currentJam,
+			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v5.6",
+		},
+		holdings = holdings, market = market, history = history, news = news, sultanBoard = sultan,
+		hermes = {
+			hitRate60s = hrPct, hitTotal = hrN or 0,
+			bias60sPct = (b and tonumber(b.bias60sPct)) or 0,
+			rangeHits = (b and tonumber(b.rangeHits)) or 0,
+			rangeTotal = (b and tonumber(b.rangeTotal)) or 0,
+			lessonsCount = (b and b.lessons) and #b.lessons or 0,
+			recentLessons = recentLessons,
+			marketRegime = tostring(ST.marketBreadth and ST.marketBreadth.regime or "-"),
+		},
+		logs = logs,
+		commandReceipts = #receiptsOut > 0 and receiptsOut or nil,
+	})
+
+	local okReq, res = pcall(req, {
+		Url = url, Method = "POST",
+		Headers = { ["Content-Type"] = "application/json", ["x-bot-key"] = F.trim(C.webMonitorKey) },
+		Body = body,
+	})
+	if okReq and type(res) == "table" then
+		local code = tonumber(res.StatusCode or res.status_code) or 0
+		if code >= 200 and code < 300 and type(res.Body) == "string" then
+			local okD, dec = pcall(function() return S.HttpService:JSONDecode(res.Body) end)
+			if okD and type(dec) == "table" and type(dec.commands) == "table" and #dec.commands > 0 then
+				task.spawn(function()
+					for _, cmd in ipairs(dec.commands) do
+						if not ST.alive then break end
+						F.execRemoteCommand(cmd)
+						task.wait(0.2)
+					end
+					-- Push ulang cepat supaya bukti eksekusi langsung muncul di web!
+					task.wait(0.4)
+					if ST.alive then F.scheduleWebSync() end
+				end)
+			end
+			return true
+		end
+	end
+	-- Kembalikan receipts jika push gagal agar tidak hilang
+	if #receiptsOut > 0 then
+		for _, r in ipairs(receiptsOut) do table.insert(ST.webCmdReceipts, r) end
+	end
+	return false
+end
+
+function F.scheduleWebSync()
+	if not ST.alive or ST.webSyncBusy or not C.webMonitorEnabled or F.trim(C.webMonitorUrl) == "" then return end
+	ST.webSyncBusy = true
+	task.spawn(function()
+		pcall(F.pushWebSnapshot)
+		ST.webSyncBusy = false
+	end)
 end
 
 ------------------- MARKET READER, KPI & RANK TRACKER -------------------
@@ -3251,9 +3506,12 @@ function F.buildConfigPage(pCfg)
 	UI.cfgKeyBox       = addInp("9ROUTER API KEY (Tempel di sini lalu klik SIMPAN)", C.apiKey, "sk-...")
 	UI.cfgModelBox     = addInp("URUTAN MODEL AI (Utama, Cadangan 1, Cadangan 2)", table.concat(C.models, ","), "axyz-combos,hermes-combos,bemfkgumi-combos")
 	UI.cfgHookBox      = addInp("DISCORD WEBHOOK URL (Nama: " .. C.webhookName .. ")", C.webhookUrl, "https://discord.com/api/webhooks/...")
+	UI.cfgWebUrlBox    = addInp("WEB MONITOR API URL (Vercel /api/ingest)", C.webMonitorUrl, "https://flpmonitr.vercel.app/api/ingest")
+	UI.cfgWebKeyBox    = addInp("WEB MONITOR BOT KEY (x-bot-key)", C.webMonitorKey, "Tempel BOT_INGEST_KEY dari Vercel...")
 	UI.cfgReconnectBox = addInp("FILE / URL AUTO-RUN SAAT RECONNECT (cth: AxaHub/FlopAI_Standalone.lua)", C.reconnectSource, DEFAULT_SCRIPT)
 	UI.cfgBlurBox      = addInp("TINGKAT BLUR KACA (0 - 20)", tostring(C.glassBlur), "8")
 
+	addTog("Aktifkan Sinkronisasi Web Monitor 24/7 (2-Arah)", "webMonitorEnabled")
 	addTog("Auto-Run Script saat Reconnect / Pindah Server", "autoRunReconnect")
 	addTog("Otomatis Masuk Ulang Map Jika Terputus (Disconnect)", "autoRejoinOnError")
 	addTog("Kirim Laporan Beli/Jual ke Discord", "webhookEnabled")
@@ -3895,6 +4153,8 @@ function F.applyConfig()
 	C.baseUrl         = F.trim(UI.cfgUrlBox.Text)
 	C.apiKey          = F.trim(UI.cfgKeyBox.Text)
 	C.webhookUrl      = F.trim(UI.cfgHookBox.Text)
+	if UI.cfgWebUrlBox then C.webMonitorUrl = F.trim(UI.cfgWebUrlBox.Text) end
+	if UI.cfgWebKeyBox then C.webMonitorKey = F.trim(UI.cfgWebKeyBox.Text) end
 	C.reconnectSource = F.trim(UI.cfgReconnectBox.Text) ~= "" and F.trim(UI.cfgReconnectBox.Text) or DEFAULT_SCRIPT
 	local models = {}
 	for part in string.gmatch(UI.cfgModelBox.Text, "[^,]+") do
@@ -4209,6 +4469,12 @@ do
 				if (ST.akunData == nil or ST.panelVisible) and not C.paperTrade then
 					F.scheduleAkunSync(ST.akunData == nil)
 				end
+			end
+
+			-- Web Monitor 2-Arah: push snapshot ke Vercel/Upstash Redis tiap 12 detik (non-blocking)
+			if C.webMonitorEnabled and (now - (ST.lastWebSyncTs or 0)) >= 12 then
+				ST.lastWebSyncTs = now
+				F.scheduleWebSync()
 			end
 		end)
 		if not okT then warn("[FlopAI] Heartbeat timer err:", errT) end
