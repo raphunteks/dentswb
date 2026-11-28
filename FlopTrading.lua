@@ -1,16 +1,11 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v4.5 — SMART SULTAN EDITION)
+--  FlopTradingAI_Standalone.lua (v4.8 — SMART SULTAN FIXED)
 --  Glassmorphism FLOP Trading Terminal (4 Tab Sederhana)
 --  + Smart Target Untung Rupiah (default 500M - 1T, bisa diubah)
---  + Smart Forward Analysis:
---      * Sudah untung >= Min Target -> Cek prediksi ke depan:
---        - Prediksi NAIK  -> HOLD (tahan kejar untung lebih besar)
---        - Prediksi DROP  -> JUAL SEKARANG (kunci untung sebelum jatuh)
---        - Sudah >= Max Target -> Panen penuh / kawal puncak ketat
---      * Posisi rugi -> Smart Cut-Loss jika akan terus drop, atau
---        tahan sebentar jika prediksi kuat akan mantul naik
---  + Langsung Scan & Beli + Filter Target Aset + Auto-Rotasi Macet
---  + Analisa Bahasa Manusia + 9Router AI (3-Combo Fallback)
+--  + Agentic Auto-Buy (otomatis 25/50/75/100% atau manual %)
+--  + Prinsip Keras Anti-Jual Minus (dilarang auto-jual saat rugi)
+--  + Sinkron Realtime HP > FLOP + Heartbeat Timer 60d Anti-Beku
+--  + Pasar & Analisa (19 Aset + Grafik + Prediksi + 9Router AI)
 --  + Mode Latihan (Simulasi) + Auto-TopUp (ON/OFF)
 --  + Auto-Run saat Reconnect (queue_on_teleport, tanpa Anti-AFK)
 --  + Discord Webhook Reporter ("Trading Notifier")
@@ -170,10 +165,14 @@ local ST = {
 	akunData         = nil,
 	paperAkun        = nil,
 	remoteBusy       = false,
+	remoteBusySince  = 0,
 	aiBusy           = false,
 	autoBusy         = false,
 	hideBalance      = false,
 	panelVisible     = true,
+	dirtyTabs        = { market = true, auto = true, dompet = true },
+	bootLoggedAkun   = false,
+	bootLoggedMarket = false,
 	activeModelStr   = "Otomatis",
 	selectedAsset    = "SNDL",
 	activeFilter     = "Semua",
@@ -267,6 +266,11 @@ function F.pushLog(msg)
 	local stamp = os.date("%H:%M:%S")
 	table.insert(ST.activityLogs, 1, ("[%s] %s"):format(stamp, tostring(msg)))
 	while #ST.activityLogs > 80 do table.remove(ST.activityLogs) end
+	if UI.logBox and UI.logBox.Parent then
+		pcall(function()
+			UI.logBox.Text = table.concat(ST.activityLogs, "\n", 1, math.min(14, #ST.activityLogs))
+		end)
+	end
 end
 
 -- Mendukung input singkat Indonesia: 500K/500RB, 500JT, 500M (Miliar)/500B, 1T (Triliun), 1Q, atau angka biasa
@@ -566,6 +570,7 @@ end
 -- Muat modul opsional PasarData/BeritaData di thread terpisah agar jika require() hang di executor mobile, script TIDAK ikut macet!
 function F.loadOptionalModulesAsync()
 	task.spawn(function()
+		local loadedAny = false
 		pcall(function()
 			local m = S.ReplicatedStorage:FindFirstChild("PasarData")
 			if m then
@@ -576,13 +581,21 @@ function F.loadOptionalModulesAsync()
 						ST.ASET_LIST = mod.ASET; ST.ASET_BY_ID = {}
 						for _, a in ipairs(ST.ASET_LIST) do ST.ASET_BY_ID[a.id] = a end
 					end
+					loadedAny = true
 				end
 			end
 		end)
 		pcall(function()
 			local m = S.ReplicatedStorage:FindFirstChild("BeritaData")
-			if m then local ok, mod = pcall(require, m); if ok and type(mod) == "table" then ST.BeritaData = mod end end
+			if m then local ok, mod = pcall(require, m); if ok and type(mod) == "table" then ST.BeritaData = mod; loadedAny = true end end
 		end)
+		if loadedAny and ST.alive then
+			pcall(function()
+				F.readMarketSnapshot()
+				F.evaluateAll(false)
+				F.refreshAllUI(true)
+			end)
+		end
 	end)
 end
 
@@ -617,7 +630,7 @@ function F.getSisaDetik()
 	if ST.PasarData and type(ST.PasarData.sisaDetik) == "function" then
 		local ok, s = pcall(ST.PasarData.sisaDetik)
 		if ok and type(s) == "number" and s == s then
-			return math.clamp(math.floor(s + 0.5), 0, 60)
+			return math.clamp(math.floor(s), 0, 60)
 		end
 	end
 	local epoch = (ST.PasarData and tonumber(ST.PasarData.EPOCH)) or 1790812800
@@ -625,7 +638,7 @@ function F.getSisaDetik()
 	local okT, now = pcall(function() return workspace:GetServerTimeNow() end)
 	if not okT or type(now) ~= "number" then now = os.time() end
 	local rem = ((now - epoch) % periode + periode) % periode
-	return math.clamp(math.floor(periode - rem + 0.5), 0, periode)
+	return math.clamp(math.floor(periode - rem), 0, periode)
 end
 
 function F.getAssetPrice(id)
@@ -677,8 +690,9 @@ function F.computeKPIs()
 	local masuk = (acc and tonumber(acc.masuk)) or 0
 	local curV, prevV, pos = 0, 0, 0
 	if acc and type(acc.aset) == "table" then
-		for id, qty in pairs(acc.aset) do
-			if type(qty) == "number" and qty > 0 then
+		for id, qtyRaw in pairs(acc.aset) do
+			local qty = tonumber(qtyRaw) or 0
+			if qty > 0 then
 				pos += 1
 				local _, curSell  = F.getBuySellPrice(id)
 				local _, prevSell = F.applySpread(id, F.getPrice12hAgo(id))
@@ -1103,26 +1117,68 @@ function F.invokeFlop(action, ...)
 			end)
 		end
 	end
-	if not ST.FlopRemote then return nil, "Remote Flop belum siap" end
+	if not ST.FlopRemote then return nil, "Remote Flop belum ditemukan" end
+
+	-- Auto-lepas kunci jika panggilan sebelumnya macet > 10 detik
+	if ST.remoteBusy and (os.clock() - ST.remoteBusySince) > 10 then
+		ST.remoteBusy = false
+	end
+	-- Untuk permintaan sinkron akun, tunggu sebentar jika remote sedang dipakai order
+	if ST.remoteBusy and action == "akun" then
+		for _ = 1, 25 do
+			if not ST.remoteBusy then break end
+			task.wait(0.1)
+		end
+	end
 	if ST.remoteBusy then return nil, "Sedang memproses order lain" end
+
 	ST.remoteBusy = true
+	ST.remoteBusySince = os.clock()
 	local ok, res = pcall(ST.FlopRemote.InvokeServer, ST.FlopRemote, action, ...)
 	ST.remoteBusy = false
-	if not ok or type(res) ~= "table" then return nil, "Gagal koneksi server" end
-	if type(res.akun) == "table" then ST.akunData = res.akun end
-	if not res.ok then return res, res.pesan or "Ditolak server" end
+
+	if not ok then
+		return nil, "Invoke error: " .. tostring(res)
+	end
+	if type(res) ~= "table" then
+		return nil, "Respon server tidak valid (" .. type(res) .. ")"
+	end
+
+	-- Terima format resmi { ok = true, akun = {...} } maupun format langsung { saldo = ..., aset = ... }
+	local gotAkun = false
+	if type(res.akun) == "table" then
+		ST.akunData = res.akun
+		gotAkun = true
+	elseif type(res.saldo) == "number" and type(res.aset) == "table" then
+		ST.akunData = res
+		gotAkun = true
+	end
+
+	-- Sesuai FlopApp asli: jika action "akun" sudah menerima tabel akun, anggap sukses walau res.ok nil
+	if action == "akun" and gotAkun then
+		return res, nil
+	end
+	if res.ok == false or (not res.ok and not gotAkun) then
+		return res, tostring(res.pesan or "Ditolak server")
+	end
 	return res, nil
 end
 
-function F.refreshAkun()
+function F.refreshAkun(silent)
 	if C.paperTrade then
 		if not ST.paperAkun then F.loadPaper() end
 		return true
 	end
 	local _, err = F.invokeFlop("akun")
 	if err then
-		F.pushLog("Sync akun: " .. tostring(err))
+		if not silent then F.pushLog("Sync akun gagal: " .. tostring(err)) end
 		return false
+	end
+	ST.dirtyTabs.market = true; ST.dirtyTabs.auto = true; ST.dirtyTabs.dompet = true
+	if not ST.bootLoggedAkun and ST.akunData then
+		ST.bootLoggedAkun = true
+		local kpi = F.computeKPIs()
+		F.pushLog(("Akun FLOP sinkron! Total %s | Tunai %s | %d aset"):format(F.formatRp(kpi.totalVal), F.formatRp(kpi.saldo), kpi.posCount))
 	end
 	return true
 end
@@ -1624,8 +1680,20 @@ function F.switchPage(id)
 		b.BackgroundTransparency = on and 0.05 or 0.30
 		b.TextColor3 = on and T.Ink or T.Text
 	end
-	if UI.gui and UI.gui.Parent and next(ST.analysisById) ~= nil then
-		F.refreshAllUI()
+	if UI.gui and UI.gui.Parent then
+		if next(ST.hargaMap) == nil then
+			pcall(function() F.readMarketSnapshot(); F.evaluateAll(false) end)
+		end
+		ST.dirtyTabs[id] = true
+		local okR, errR = pcall(F.refreshAllUI, false)
+		if not okR then F.pushLog("Render tab " .. tostring(id) .. " err: " .. tostring(errR)) end
+		if id == "market" then
+			task.defer(function()
+				if ST.alive and ST.activePage == "market" then
+					pcall(F.drawChart, ST.selectedAsset, ST.hargaMap[ST.selectedAsset])
+				end
+			end)
+		end
 	end
 end
 
@@ -1909,6 +1977,9 @@ function F.buildAutoPage(pAuto)
 				C[key] = math.clamp(v, 0, 1e16)
 				tb.Text = F.formatRpBox(C[key])
 				F.saveConfig()
+				if UI.subTitleLbl and UI.subTitleLbl.Parent then
+					UI.subTitleLbl.Text = ("Refresh %02dd • Bot: %s • Target: %s-%s"):format(F.getSisaDetik(), C.autoTrade and "AKTIF" or "MATI", F.formatRpBox(C.minProfitRp), F.formatRpBox(C.maxProfitRp))
+				end
 				F.pushLog(label .. " -> " .. (C[key] > 0 and F.formatRp(C[key]) or "Pakai %"))
 			else
 				tb.Text = F.formatRpBox(C[key])
@@ -2167,8 +2238,9 @@ function F.drawChart(id, hist)
 
 	local span = math.max(maxV - minV, maxV * 0.002, 1e-6)
 	local lo, hi = minV - span * 0.1, maxV + span * 0.1
-	local w = math.max(200, UI.chartCanvas.AbsoluteSize.X)
-	local h = math.max(46, UI.chartCanvas.AbsoluteSize.Y)
+	local rawW, rawH = UI.chartCanvas.AbsoluteSize.X, UI.chartCanvas.AbsoluteSize.Y
+	local w = rawW >= 40 and rawW or 380
+	local h = rawH >= 24 and rawH or 64
 	local function yOf(val) return h - ((val - lo) / (hi - lo)) * h end
 
 	if meta.dasar then
@@ -2319,13 +2391,105 @@ function F.refreshWalletAndHistory(kpi)
 	end
 end
 
-function F.refreshAllUI()
+local function safeNum(x, def)
+	local n = tonumber(x)
+	if n == nil or n ~= n then return def or 0 end
+	return n
+end
+
+function F.renderMarketTab(acc)
+	for fn, b in pairs(UI.filterBtns) do
+		local on = (fn == ST.activeFilter); b.BackgroundColor3 = on and T.Lime or T.Card; b.TextColor3 = on and T.Ink or T.Text
+	end
+	for sn, b in pairs(UI.sortBtns) do
+		local on = (sn == ST.activeSort); b.BackgroundColor3 = on and T.Cyan or T.CardSoft; b.TextColor3 = on and T.Ink or T.Text
+	end
+
+	for _, ch in ipairs(UI.assetScroll:GetChildren()) do
+		if ch:IsA("GuiObject") then ch:Destroy() end
+	end
+
+	local activeList = F.getActiveAssets()
+	-- Jika FlopHarga belum sempat terbaca, tampilkan seluruh katalog aset fallback agar daftar tidak kosong
+	local sourceList = #activeList > 0 and activeList or ST.ASET_LIST
+	local list = {}
+	for _, a in ipairs(sourceList) do
+		local owned = (acc and acc.aset and tonumber(acc.aset[a.id])) or 0
+		if ST.activeFilter == "Semua" or (ST.activeFilter == "Punyaku" and owned > 0) or a.jenis == ST.activeFilter then
+			table.insert(list, a)
+		end
+	end
+	table.sort(list, function(a, b)
+		local ia, ib = ST.analysisById[a.id], ST.analysisById[b.id]
+		if ST.activeSort == "Diskon" then return safeNum(ia and ia.diskonPct, -999) > safeNum(ib and ib.diskonPct, -999)
+		elseif ST.activeSort == "12 Jam" then return safeNum(ia and ia.chg12h, -999) > safeNum(ib and ib.chg12h, -999)
+		elseif ST.activeSort == "Punyaku" then
+			local qa = (acc and acc.aset and tonumber(acc.aset[a.id])) or 0
+			local qb = (acc and acc.aset and tonumber(acc.aset[b.id])) or 0
+			return (qa * safeNum(ia and ia.price, 0)) > (qb * safeNum(ib and ib.price, 0))
+		end
+		return safeNum(ia and ia.score, 0) > safeNum(ib and ib.score, 0)
+	end)
+
+	if #list == 0 then
+		New("TextLabel", { Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = T.Muted, Text = ST.activeFilter == "Punyaku" and "Belum punya aset di filter ini." or "Menunggu data harga pasar...", Parent = UI.assetScroll })
+	end
+
+	for idx, a in ipairs(list) do
+		local info = ST.analysisById[a.id]
+		local isSel = (a.id == ST.selectedAsset)
+		local row = New("TextButton", {
+			LayoutOrder = idx, Size = UDim2.new(1, 0, 0, 38),
+			BackgroundColor3 = isSel and Color3.fromRGB(40, 56, 98) or T.CardSoft,
+			BackgroundTransparency = isSel and 0.12 or 0.45, BorderSizePixel = 0, Text = "", Parent = UI.assetScroll,
+		}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIStroke", { Thickness = 1, Color = isSel and T.Lime or T.Stroke, Transparency = isSel and 0.2 or 0.82 }) })
+		New("Frame", { Position = UDim2.fromOffset(6, 14), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = ASSET_COLORS[a.id] or T.Lime, BorderSizePixel = 0, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+		local showPrice = (info and info.price) or F.getAssetPrice(a.id) or a.dasar or 0
+		New("TextLabel", { Position = UDim2.fromOffset(20, 3), Size = UDim2.new(0.55, -16, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = a.id .. "  " .. F.formatRp(showPrice), TextTruncate = Enum.TextTruncate.AtEnd, Parent = row })
+		local c12 = info and info.chg12h or 0
+		local disk = info and info.diskonPct or 0
+		New("TextLabel", { Position = UDim2.fromOffset(20, 20), Size = UDim2.new(0.66, -16, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = c12 >= 0 and T.Green or T.Red, Text = ("12J: %+.1f%% • %s"):format(c12, disk >= 1 and ("Diskon " .. string.format("%.0f%%", disk)) or "Normal"), Parent = row })
+		local fwd = F.predictForward(a.id)
+		local sigTxt = fwd == "NAIK" and "NAIK" or (fwd == "DROP" and "DROP" or "HOLD")
+		New("TextLabel", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(56, 20), BackgroundColor3 = fwd == "NAIK" and T.Green or (fwd == "DROP" and T.Red or T.Amber), BackgroundTransparency = 0.15, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = ("%s %d%%"):format(sigTxt, info and info.confidence or 50), Parent = row }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+		row.MouseButton1Click:Connect(function() ST.selectedAsset = a.id; F.refreshAllUI(false) end)
+	end
+	F.refreshDetail()
+	ST.dirtyTabs.market = false
+end
+
+function F.renderAutoTab(acc, kpi, ri)
+	local pct10 = ri.top10Val > 0 and math.clamp(kpi.netProfit / ri.top10Val, 0, 1) or (kpi.netProfit > 0 and 1 or 0)
+	UI.rankBarFill.Size = UDim2.fromScale(pct10, 1)
+	UI.rankSummaryLbl.Text = ("Rank: %s | Untung Sesi: %s%s (%dW/%dL)\nKurang Top 10: %s | Kurang #1 (%s): %s"):format(
+		ri.myRank and ("#" .. ri.myRank) or "Belum Top 10",
+		kpi.sessionDelta >= 0 and "+" or "", F.maskOr(F.formatRp(kpi.sessionDelta)), ST.sessionWins, ST.sessionLosses,
+		F.maskOr(F.formatRp(ri.top10Gap)), ri.top1Name, F.maskOr(F.formatRp(ri.top1Gap))
+	)
+
+	local monLines = { "AGEN: " .. tostring(ST.agentThought) }
+	for id, msg in pairs(ST.smartStatusById) do
+		if #monLines < 3 then table.insert(monLines, "• " .. id .. ": " .. msg) end
+	end
+	local topCands = F.getBestBuyCandidates(acc, F.getStyle())
+	local inc = {}
+	for i = 1, math.min(2, #topCands) do
+		local cPct, cScore = F.decideAgenticBuy(topCands[i], ST.aiVerdictById[topCands[i].id])
+		inc[#inc + 1] = ("%s (%d/5 -> %d%%)"):format(topCands[i].id, cScore, cPct)
+	end
+	table.insert(monLines, "Incaran: " .. (#inc > 0 and table.concat(inc, " | ") or "Menunggu sinyal valid..."))
+	UI.smartMonitorLbl.Text = table.concat(monLines, "\n")
+	UI.logBox.Text = #ST.activityLogs > 0 and table.concat(ST.activityLogs, "\n", 1, math.min(14, #ST.activityLogs)) or "Bot siap! Nyalakan SMART AUTO-TRADE di kiri."
+	ST.dirtyTabs.auto = false
+end
+
+function F.refreshAllUI(forceAll)
 	if not UI.gui or not UI.gui.Parent then return end
-	if not ST.panelVisible then return end -- Ringan: 0 beban render UI saat diminimize!
+	if not ST.panelVisible and not forceAll then return end -- Ringan: 0 beban render UI saat diminimize!
 	local kpi = F.computeKPIs()
 	local ri = F.computeRankInfo(kpi)
 
-	-- 5 Kartu KPI selalu update (cuma ubah teks, super ringan!)
+	-- 5 Kartu KPI & Terminal Log selalu update (cuma ubah teks, super ringan!)
 	UI.kpiTotalVal.Text = F.maskOr(F.formatRp(kpi.totalVal))
 	UI.kpiTotalSub.Text = (C.paperTrade and "[LATIHAN] Modal: " or "Modal masuk: ") .. F.maskOr(F.formatRp(kpi.masuk))
 	UI.kpiTunaiVal.Text = F.maskOr(F.formatRp(kpi.saldo))
@@ -2339,81 +2503,31 @@ function F.refreshAllUI()
 	UI.kpiNetVal.Text   = F.maskOr((kpi.netProfit >= 0 and "+" or "") .. F.formatRp(kpi.netProfit))
 	UI.kpiNetVal.TextColor3 = kpi.netProfit >= 0 and T.Lime or T.Red
 	UI.kpiNetSub.Text   = ("%+.1f%% • Peringkat %s"):format(kpi.netPct, ri.myRank and ("#" .. ri.myRank) or "-")
+	if UI.logBox and UI.logBox.Parent and #ST.activityLogs > 0 then
+		UI.logBox.Text = table.concat(ST.activityLogs, "\n", 1, math.min(14, #ST.activityLogs))
+	end
 
 	local acc = F.getActiveAccount()
 
-	-- Render HANYA tab yang sedang dibuka supaya Roblox tetap super ringan & anti-lag!
-	if ST.activePage == "market" then
-		for fn, b in pairs(UI.filterBtns) do
-			local on = (fn == ST.activeFilter); b.BackgroundColor3 = on and T.Lime or T.Card; b.TextColor3 = on and T.Ink or T.Text
-		end
-		for sn, b in pairs(UI.sortBtns) do
-			local on = (sn == ST.activeSort); b.BackgroundColor3 = on and T.Cyan or T.CardSoft; b.TextColor3 = on and T.Ink or T.Text
-		end
-
-		for _, ch in ipairs(UI.assetScroll:GetChildren()) do if ch:IsA("TextButton") then ch:Destroy() end end
-		local list = {}
-		for _, a in ipairs(F.getActiveAssets()) do
-			local owned = (acc and acc.aset and acc.aset[a.id]) or 0
-			if ST.activeFilter == "Semua" or (ST.activeFilter == "Punyaku" and owned > 0) or a.jenis == ST.activeFilter then
-				table.insert(list, a)
-			end
-		end
-		table.sort(list, function(a, b)
-			local ia, ib = ST.analysisById[a.id], ST.analysisById[b.id]
-			if ST.activeSort == "Diskon" then return (ia and ia.diskonPct or -999) > (ib and ib.diskonPct or -999)
-			elseif ST.activeSort == "12 Jam" then return (ia and ia.chg12h or -999) > (ib and ib.chg12h or -999)
-			elseif ST.activeSort == "Punyaku" then
-				local qa = (acc and acc.aset and acc.aset[a.id]) or 0
-				local qb = (acc and acc.aset and acc.aset[b.id]) or 0
-				return (qa * (ia and ia.price or 0)) > (qb * (ib and ib.price or 0))
-			end
-			return (ia and ia.score or 0) > (ib and ib.score or 0)
-		end)
-
-		for idx, a in ipairs(list) do
-			local info = ST.analysisById[a.id]
-			local isSel = (a.id == ST.selectedAsset)
-			local row = New("TextButton", {
-				LayoutOrder = idx, Size = UDim2.new(1, 0, 0, 38),
-				BackgroundColor3 = isSel and Color3.fromRGB(40, 56, 98) or T.CardSoft,
-				BackgroundTransparency = isSel and 0.12 or 0.45, BorderSizePixel = 0, Text = "", Parent = UI.assetScroll,
-			}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIStroke", { Thickness = 1, Color = isSel and T.Lime or T.Stroke, Transparency = isSel and 0.2 or 0.82 }) })
-			New("Frame", { Position = UDim2.fromOffset(6, 14), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = ASSET_COLORS[a.id] or T.Lime, BorderSizePixel = 0, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
-			New("TextLabel", { Position = UDim2.fromOffset(20, 3), Size = UDim2.new(0.55, -16, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = a.id .. "  " .. F.formatRp(info and info.price or 0), TextTruncate = Enum.TextTruncate.AtEnd, Parent = row })
-			local c12 = info and info.chg12h or 0
-			local disk = info and info.diskonPct or 0
-			New("TextLabel", { Position = UDim2.fromOffset(20, 20), Size = UDim2.new(0.66, -16, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = c12 >= 0 and T.Green or T.Red, Text = ("12J: %+.1f%% • %s"):format(c12, disk >= 1 and ("Diskon " .. string.format("%.0f%%", disk)) or "Normal"), Parent = row })
-			local fwd = F.predictForward(a.id)
-			local sigTxt = fwd == "NAIK" and "NAIK" or (fwd == "DROP" and "DROP" or "HOLD")
-			New("TextLabel", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(56, 20), BackgroundColor3 = fwd == "NAIK" and T.Green or (fwd == "DROP" and T.Red or T.Amber), BackgroundTransparency = 0.15, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = ("%s %d%%"):format(sigTxt, info and info.confidence or 50), Parent = row }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
-			row.MouseButton1Click:Connect(function() ST.selectedAsset = a.id; F.refreshAllUI() end)
-		end
-		F.refreshDetail()
-	elseif ST.activePage == "auto" then
-		local pct10 = ri.top10Val > 0 and math.clamp(kpi.netProfit / ri.top10Val, 0, 1) or (kpi.netProfit > 0 and 1 or 0)
-		UI.rankBarFill.Size = UDim2.fromScale(pct10, 1)
-		UI.rankSummaryLbl.Text = ("Rank: %s | Untung Sesi: %s%s (%dW/%dL)\nKurang Top 10: %s | Kurang #1 (%s): %s"):format(
-			ri.myRank and ("#" .. ri.myRank) or "Belum Top 10",
-			kpi.sessionDelta >= 0 and "+" or "", F.maskOr(F.formatRp(kpi.sessionDelta)), ST.sessionWins, ST.sessionLosses,
-			F.maskOr(F.formatRp(ri.top10Gap)), ri.top1Name, F.maskOr(F.formatRp(ri.top1Gap))
-		)
-
-		local monLines = { "AGEN: " .. tostring(ST.agentThought) }
-		for id, msg in pairs(ST.smartStatusById) do
-			if #monLines < 3 then table.insert(monLines, "• " .. id .. ": " .. msg) end
-		end
-		local topCands = F.getBestBuyCandidates(acc, F.getStyle())
-		local inc = {}
-		for i = 1, math.min(2, #topCands) do
-			local cPct, cScore = F.decideAgenticBuy(topCands[i], ST.aiVerdictById[topCands[i].id])
-			inc[#inc + 1] = ("%s (%d/5 -> %d%%)"):format(topCands[i].id, cScore, cPct)
-		end
-		table.insert(monLines, "Incaran: " .. (#inc > 0 and table.concat(inc, " | ") or "Menunggu sinyal valid..."))
-		UI.smartMonitorLbl.Text = table.concat(monLines, "\n")
-		UI.logBox.Text = #ST.activityLogs > 0 and table.concat(ST.activityLogs, "\n", 1, math.min(12, #ST.activityLogs)) or "Bot siap! Nyalakan SMART AUTO-TRADE di kiri."
-	elseif ST.activePage == "dompet" then
-		F.refreshWalletAndHistory(kpi)
+	-- Saat boot / forceAll: isi SEMUA tab sekaligus agar tidak ada tab kosong; selain itu render tab aktif saja (ringan!)
+	if forceAll or ST.activePage == "market" then
+		local okM, errM = pcall(F.renderMarketTab, acc)
+		if not okM then F.pushLog("Market UI err: " .. tostring(errM)) end
+	else
+		ST.dirtyTabs.market = true
+	end
+	if forceAll or ST.activePage == "auto" then
+		local okA, errA = pcall(F.renderAutoTab, acc, kpi, ri)
+		if not okA then F.pushLog("Auto UI err: " .. tostring(errA)) end
+	else
+		ST.dirtyTabs.auto = true
+	end
+	if forceAll or ST.activePage == "dompet" then
+		local okD, errD = pcall(F.refreshWalletAndHistory, kpi)
+		if not okD then F.pushLog("Dompet UI err: " .. tostring(errD)) end
+		ST.dirtyTabs.dompet = false
+	else
+		ST.dirtyTabs.dompet = true
 	end
 end
 
@@ -2587,11 +2701,12 @@ function F.bindActions()
 		task.spawn(function()
 			ST.rawHargaCache = nil
 			F.initGameRefs()
-			local ok = F.refreshAkun()
+			local ok = F.refreshAkun(false)
 			F.readMarketSnapshot()
 			F.evaluateAll(false)
-			F.pushLog("Refresh manual: " .. (ok and "Akun & harga tersinkron!" or "Harga diperbarui (cek koneksi akun)"))
-			if ST.alive then F.refreshAllUI() end
+			local kpi = F.computeKPIs()
+			F.pushLog("Refresh manual: " .. (ok and ("Akun OK (Total " .. F.formatRp(kpi.totalVal) .. ", " .. kpi.posCount .. " aset)") or "Harga diperbarui (sync akun gagal)"))
+			if ST.alive then F.refreshAllUI(true) end
 		end)
 	end)
 	UI.btnMask.MouseButton1Click:Connect(function()
@@ -2615,14 +2730,15 @@ end
 -- Sinkron akun realtime ringan (debounced, agar 100% klop dengan HP > FLOP tanpa spam remote)
 function F.scheduleAkunSync(immediate)
 	if C.paperTrade or not ST.alive or ST.syncQueued then return end
-	if not immediate and (os.clock() - ST.lastAkunSyncTs) < 2.0 then return end
+	if not immediate and (os.clock() - ST.lastAkunSyncTs) < 3.0 then return end
 	ST.syncQueued = true
 	task.delay(immediate and 0.05 or 0.35, function()
 		ST.syncQueued = false
-		if not ST.alive or C.paperTrade or ST.remoteBusy then return end
+		if not ST.alive or C.paperTrade then return end
 		ST.lastAkunSyncTs = os.clock()
-		if F.refreshAkun() and ST.alive then
-			F.refreshAllUI()
+		local ok = F.refreshAkun(not immediate)
+		if ST.alive and (ok or ST.akunData == nil) then
+			F.refreshAllUI(false)
 		end
 	end)
 end
@@ -2643,30 +2759,34 @@ function F.onMarketTick(forceNew)
 	ST.lastProcessedJam = jam
 
 	F.evaluateAll(isNew)
-	if not ST.analysisById[ST.selectedAsset] then
-		local act = F.getActiveAssets()
-		if act[1] then ST.selectedAsset = act[1].id end
+	local act = F.getActiveAssets()
+	if not ST.analysisById[ST.selectedAsset] and act[1] then
+		ST.selectedAsset = act[1].id
 	end
-	F.refreshAllUI()
+	if not ST.bootLoggedMarket and #act > 0 then
+		ST.bootLoggedMarket = true
+		F.pushLog(("Pasar siap: %d aset aktif (Tick #%d)"):format(#act, jam))
+	end
+	F.refreshAllUI(false)
 
 	if isNew then
 		task.spawn(function()
 			if not C.paperTrade then
 				ST.lastAkunSyncTs = os.clock()
-				F.refreshAkun()
+				F.refreshAkun(true)
 			end
 			if C.autoTrade then
 				F.runAutoTrade(false)
 			end
 			if ST.alive then
 				F.checkRankMilestones(F.computeKPIs())
-				F.refreshAllUI()
+				F.refreshAllUI(false)
 			end
 		end)
 	end
 end
 
-------------------- BOOT SEQUENCE (UI FIRST, TIMER MANDIRI & SINKRON REALTIME) -------------------
+------------------- BOOT SEQUENCE (UI FIRST, HEARTBEAT ANTI-BEKU & SINKRON REALTIME) -------------------
 F.loadConfig()
 F.loadMemory()
 F.loadPaper()
@@ -2679,14 +2799,20 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] Smart Sultan v4.6 (Realtime Sync & Ringan) loaded!")
-F.notify("FLOP Smart Auto-Trade", "Aktif! Sinkron realtime HP FLOP + Timer 60d berjalan.", 4)
+print("[FlopAI] Smart Sultan v4.8 (Realtime Sync + Full Audit Fixed) loaded!")
+F.pushLog("Terminal v4.8 aktif — memuat pasar & sinkron akun FLOP...")
+F.notify("FLOP Smart Auto-Trade", "v4.8 Aktif! Realtime sync HP FLOP + Pasar & Analisa siap.", 4)
 
--- Thread 1 (MANDIRI): Timer 60 detik, progress bar, & auto-retry sinkron akun
-task.spawn(function()
+-- Timer 60d berbasis RunService.Heartbeat (anti-beku, 0 Tween, 0.5d throttle, otomatis putus saat close)
+do
+	local lastBeat = 0
+	local lastSyncTick = os.clock()
 	local prevSisa = 60
-	local secCounter = 0
-	while ST.alive do
+	ST.conns[#ST.conns + 1] = S.RunService.Heartbeat:Connect(function()
+		if not ST.alive then return end
+		local now = os.clock()
+		if (now - lastBeat) < 0.5 then return end
+		lastBeat = now
 		local okT, errT = pcall(function()
 			local sisa = F.getSisaDetik()
 			local ratio = math.clamp((60 - sisa) / 60, 0.02, 1)
@@ -2705,22 +2831,20 @@ task.spawn(function()
 			end
 			prevSisa = sisa
 
-			-- Jika akun belum termuat, retry tiap 3 detik; jika sudah, sinkron ringan tiap 12 detik saat panel terbuka
-			secCounter += 1
-			local needQuickRetry = (not C.paperTrade) and (ST.akunData == nil) and (secCounter % 3 == 0)
-			if needQuickRetry or secCounter >= 12 then
-				if secCounter >= 12 then secCounter = 0 end
-				if (needQuickRetry or ST.panelVisible) and not C.paperTrade and not ST.remoteBusy then
-					F.scheduleAkunSync(needQuickRetry)
+			-- Retry cepat tiap 4 detik jika ST.akunData masih nil; jika sudah sinkron, cek ringan tiap 20 detik saat panel terbuka
+			local syncInterval = (not C.paperTrade and ST.akunData == nil) and 4 or 20
+			if (now - lastSyncTick) >= syncInterval then
+				lastSyncTick = now
+				if (ST.akunData == nil or ST.panelVisible) and not C.paperTrade then
+					F.scheduleAkunSync(ST.akunData == nil)
 				end
 			end
 		end)
-		if not okT then warn("[FlopAI] Timer err:", errT) end
-		task.wait(1)
-	end
-end)
+		if not okT then warn("[FlopAI] Heartbeat timer err:", errT) end
+	end)
+end
 
--- Thread 2 (NON-BLOCKING): Pasang semua listener, muat data market & akun INSTAN (<0.5 detik!)
+-- Thread Init (NON-BLOCKING): Pasang semua listener, muat data pasar & akun INSTAN, lalu render SEMUA tab!
 task.spawn(function()
 	F.initGameRefs()
 	F.loadOptionalModulesAsync() -- require() dipisah ke thread sendiri agar TIDAK PERNAH nge-hang boot!
@@ -2744,48 +2868,59 @@ task.spawn(function()
 					task.spawn(F.handleNewsShock, top)
 				end
 			end
-			if ST.alive then F.refreshAllUI() end
+			if ST.alive then F.refreshAllUI(false) end
 		end)
 		if not okB then warn("[FlopAI] Berita err:", errB) end
 	end)
 	if ST.PeringkatTrader then
 		ST.conns[#ST.conns + 1] = ST.PeringkatTrader.Changed:Connect(function()
 			if ST.alive then
-				local okP, errP = pcall(function() F.checkRankMilestones(F.computeKPIs()); F.refreshAllUI() end)
+				local okP, errP = pcall(function() F.checkRankMilestones(F.computeKPIs()); F.refreshAllUI(false) end)
 				if not okP then warn("[FlopAI] Peringkat err:", errP) end
 			end
 		end)
 	end
 
-	-- Listener leaderstats.Uang di thread sendiri (TIDAK BOLEH memblokir load awal!)
+	-- Listener leaderstats.Uang: HANYA update teks Dompet (JANGAN spam InvokeServer saat Mode AFK!)
 	task.spawn(function()
 		pcall(function()
 			local ls = S.LocalPlayer:WaitForChild("leaderstats", 15)
 			local u = ls and ls:WaitForChild("Uang", 15)
 			if u and ST.alive then
-				ST.conns[#ST.conns + 1] = u.Changed:Connect(function() F.scheduleAkunSync(false) end)
-				F.refreshAllUI()
+				local function paintDompet()
+					if not ST.alive or not ST.panelVisible then return end
+					local dTxt = F.maskOr(F.formatRp(F.getWalletUang()))
+					if UI.kpiTunaiSub and UI.kpiTunaiSub.Parent then UI.kpiTunaiSub.Text = "Dompet: " .. dTxt end
+					if ST.activePage == "dompet" and UI.walletBalanceLbl and UI.walletBalanceLbl.Parent then
+						local kpiNow = F.computeKPIs()
+						UI.walletBalanceLbl.Text = ("%s | Dompet: %s | Saldo FLOP: %s"):format(C.paperTrade and "[LATIHAN]" or "AKUN ASLI", dTxt, F.maskOr(F.formatRp(kpiNow.saldo)))
+					end
+				end
+				ST.conns[#ST.conns + 1] = u.Changed:Connect(paintDompet)
+				paintDompet()
 			end
 		end)
 	end)
 
-	-- LANGSUNG baca snapshot pasar & tampilkan ke UI detik ini juga (tanpa tunggu InvokeServer)
+	-- 1. Baca snapshot pasar & isi SEMUA tab (termasuk Pasar & Analisa) seketika!
 	local okM, errM = pcall(F.onMarketTick, false)
 	if not okM then warn("[FlopAI] onMarketTick err:", errM); F.pushLog("Tick err: " .. tostring(errM)) end
+	pcall(F.refreshAllUI, true)
 
-	-- Tarik data akun asli dari Remote Flop segera
-	local okA, errA = pcall(F.refreshAkun)
+	-- 2. Tarik data akun asli dari Remote Flop segera (tampilkan error jelas jika gagal)
+	local okA, errA = pcall(F.refreshAkun, false)
 	if not okA then warn("[FlopAI] refreshAkun err:", errA); F.pushLog("Akun err: " .. tostring(errA)) end
 
-	local okU, errU = pcall(F.refreshAllUI)
+	-- 3. Render ulang SEMUA tab setelah data akun masuk (KPI + Pasar & Analisa + Dompet & Riwayat)
+	local okU, errU = pcall(F.refreshAllUI, true)
 	if not okU then warn("[FlopAI] refreshAllUI err:", errU); F.pushLog("UI err: " .. tostring(errU)) end
 
-	-- Jika Auto-Trade sudah AKTIF dari config tersimpan, jalankan 1x setelah akun & pasar siap
+	-- 4. Jika Auto-Trade sudah AKTIF dari config tersimpan, jalankan 1x setelah akun & pasar siap
 	if C.autoTrade and ST.alive then
 		task.spawn(function()
 			local okR, errR = pcall(F.runAutoTrade, false)
-			if not okR then warn("[FlopAI] AutoTrade err:", errR) end
-			if ST.alive then pcall(F.refreshAllUI) end
+			if not okR then warn("[FlopAI] AutoTrade err:", errR); F.pushLog("AutoTrade err: " .. tostring(errR)) end
+			if ST.alive then pcall(F.refreshAllUI, false) end
 		end)
 	end
 end)
