@@ -1,6 +1,8 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v6.0 — PURE FLOP PHYSICS AUDIT + SMART EDGE SIZING)
---  Glassmorphism FLOP Trading Terminal (4 Tab Sederhana)
+--  FlopTradingAI_Standalone.lua (v6.1 — PURE FLOP PHYSICS + AUTO NGAMEN OSU)
+--  Glassmorphism FLOP Trading Terminal (5 Tab: Pasar, Auto-Trade, Auto Ngamen, Dompet, Pengaturan)
+--  + Auto Ngamen Osu v6.1: Tab khusus Auto Ngamen (ketukOsu presisi <= 0.03d via GC state sync,
+--    PAS 100% / Natural Pro, auto-track slider & spinner, monitor live skor/combo, 0ms saat OFF)
 --  + Pure FLOP Physics Audit & Edge Sizing v6.0: Tombol "Analisa Fisika FLOP" instan (0ms,
 --    non-AI) sejajar Tanya AI 9Router + Alokasi % terukur dari Skor Fisika FLOP (0..100)
 --    + Fee Pulang-Pergi 0.6% (0.3% beli + 0.3% jual) + Anti-Churn Pasca-Jual + Cap Ekuitas Ketat
@@ -107,6 +109,11 @@ local C = {
 	autoRotateStale   = true,          -- Jual otomatis aset macet > 15 menit & pindah ke diskon
 	autoTopUp         = false,         -- Auto-TopUp dari dompet (ON/OFF)
 	autoTopUpAmountRp = 500000000000,  -- 500M (bisa diubah sesuai dompet)
+
+	-- Auto Ngamen (Osu Rhythm)
+	autoNgamen        = false,         -- Ketuk otomatis not Osu Ngamen (ON/OFF)
+	ngamenMode        = "perfect",     -- "perfect" (100% PAS) | "natural" (92% PAS / 8% OKE)
+	ngamenSlider      = true,          -- Auto-track slider & spinner agar combo tidak putus
 
 	-- Visual
 	glassBlur         = 8,
@@ -235,7 +242,7 @@ local ST = {
 	lastDcaPrice     = {},
 	hideBalance      = false,
 	panelVisible     = true,
-	dirtyTabs        = { market = true, auto = true, dompet = true },
+	dirtyTabs        = { market = true, auto = true, ngamen = true, dompet = true },
 	bootLoggedAkun   = false,
 	bootLoggedMarket = false,
 	activeModelStr   = "Otomatis",
@@ -251,6 +258,12 @@ local ST = {
 	lastSellPrice    = {},
 	physicsReportById = {},
 	analysisViewMode = "physics", -- "physics" (default instan) atau "ai" (setelah klik Tanya AI)
+	ngamen           = {
+		remote = nil, session = nil, songKey = "", sent = {}, offsets = {},
+		scanIdx = 1, lastGcScan = 0, lastJam = -1, lastJamClock = 0,
+		hitsPas = 0, hitsOke = 0, totalHits = 0, status = "MATI (aktifkan switch di kiri)",
+		logs = {}, lastUiRefresh = 0, gcSupported = nil,
+	},
 	entryTickById    = {},
 	entryRegimeById  = {},
 	peakPnlById      = {},
@@ -297,6 +310,7 @@ local UI = {
 	styleBtns  = {},
 	groupBtns  = {},
 	sizeBtns   = {},
+	ngamenModeBtns = {},
 	numBoxes         = {},
 	rpBoxes          = {},
 	toggles          = {},
@@ -1197,7 +1211,7 @@ function F.pushWebSnapshot()
 		bot = {
 			autoTrade = C.autoTrade, paperTrade = C.paperTrade, noSellAtLoss = C.noSellAtLoss,
 			stylePreset = C.stylePreset, sisaDetik = F.getSisaDetik(), currentJam = ST.currentJam,
-			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v6.0",
+			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v6.1",
 		},
 		holdings = holdings, market = market, history = history, news = news, sultanBoard = sultan,
 		hermes = {
@@ -3390,6 +3404,256 @@ function F.handleNewsShock(top)
 	end
 end
 
+------------------- AUTO NGAMEN OSU ENGINE (LIVE GC SYNC + ketukOsu) -------------------
+function F.pushNgamenLog(msg)
+	local ng = ST.ngamen
+	local line = ("[%s] %s"):format(os.date("%H:%M:%S"), tostring(msg))
+	table.insert(ng.logs, 1, line)
+	while #ng.logs > 20 do table.remove(ng.logs) end
+	if UI.ngamenLogLbl and UI.ngamenLogLbl.Parent then
+		UI.ngamenLogLbl.Text = table.concat(ng.logs, "\n", 1, math.min(10, #ng.logs))
+	end
+end
+
+function F.getNgamenRemote()
+	local ng = ST.ngamen
+	if ng.remote and ng.remote.Parent then return ng.remote end
+	local remFolder = S.ReplicatedStorage:FindFirstChild("Remotes")
+	local rem = remFolder and remFolder:FindFirstChild("Ngamen")
+	if rem then ng.remote = rem end
+	return rem
+end
+
+function F.findNgamenSession(forceScan)
+	local ng = ST.ngamen
+	local now = os.clock()
+	if not forceScan and (now - ng.lastGcScan) < 0.75 then return ng.session end
+	ng.lastGcScan = now
+
+	local getgcFn = (type(getgc) == "function") and getgc or nil
+	if not getgcFn then
+		ng.gcSupported = false
+		ng.status = "Executor tidak mendukung getgc() — Auto Ngamen butuh getgc."
+		return nil
+	end
+	ng.gcSupported = true
+
+	local best, bestMulai = nil, -1
+	local function checkCandidate(t)
+		if type(t) ~= "table" then return end
+		local daftar = rawget(t, "daftar")
+		local aktif  = rawget(t, "aktif")
+		local nilai  = rawget(t, "nilai")
+		local kepala = rawget(t, "kepala")
+		local jPas   = rawget(t, "jPas")
+		local jam    = rawget(t, "jam")
+		local lagu   = rawget(t, "l")
+		if type(daftar) == "table" and #daftar > 0
+			and type(aktif) == "table" and type(nilai) == "table" and type(kepala) == "table"
+			and type(jPas) == "number" and type(jam) == "number" and type(lagu) == "table" then
+			local dur = tonumber(rawget(lagu, "dur")) or 999
+			local mulai = tonumber(rawget(t, "mulai")) or 0
+			if jam >= -3 and jam <= (dur + 3) and mulai >= bestMulai then
+				best = t
+				bestMulai = mulai
+			end
+		end
+	end
+
+	-- Jalur 1: scan getgc(true) untuk state table NgamenOsuUI aktif
+	local okGc, objs = pcall(getgcFn, true)
+	if okGc and type(objs) == "table" then
+		for i = 1, #objs do
+			checkCandidate(objs[i])
+		end
+	end
+
+	-- Jalur 2 fallback: bila getgc(true) tidak menyertakan table, scan upvalue fungsi
+	if not best then
+		local getupFn = (type(debug) == "table" and type(debug.getupvalues) == "function" and debug.getupvalues)
+			or (type(getupvalues) == "function" and getupvalues)
+		if getupFn then
+			local okF, fns = pcall(getgcFn, false)
+			if okF and type(fns) == "table" then
+				for i = 1, #fns do
+					local fn = fns[i]
+					if type(fn) == "function" then
+						local okU, ups = pcall(getupFn, fn)
+						if okU and type(ups) == "table" then
+							for _, uv in pairs(ups) do checkCandidate(uv) end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if best then
+		local l = best.l or {}
+		local key = tostring(l.id or "0") .. ":" .. tostring(math.floor(tonumber(best.mulai) or 0))
+		if key ~= ng.songKey then
+			ng.session = best
+			ng.songKey = key
+			ng.sent = {}
+			ng.offsets = {}
+			ng.scanIdx = 1
+			ng.lastJam = tonumber(best.jam) or 0
+			ng.lastJamClock = now
+			ng.status = ("AKTIF: %s (BPM %.0f • %d not)"):format(tostring(l.judul or "Lagu"), tonumber(l.bpm) or 0, #best.daftar)
+			F.pushNgamenLog(("Terhubung: %s (%d not, Lv.%s)"):format(tostring(l.judul or "Lagu"), #best.daftar, tostring(best.tingkat or l.tingkat or 1)))
+		else
+			ng.session = best
+		end
+	else
+		ng.session = nil
+		ng.status = "Menunggu lagu Ngamen dimulai di game..."
+	end
+	return ng.session
+end
+
+function F.stepAutoNgamen()
+	local ng = ST.ngamen
+	if not C.autoNgamen then return end
+	local now = os.clock()
+	local st = ng.session
+
+	-- Validasi apakah sesi masih berjalan (jam terus maju); bila berhenti >2d, scan sesi baru
+	if st then
+		local jamNow = tonumber(st.jam)
+		local dur = tonumber(st.l and st.l.dur) or 999
+		if not jamNow or type(st.daftar) ~= "table" or jamNow > (dur + 2) then
+			st = nil; ng.session = nil
+		else
+			if math.abs(jamNow - ng.lastJam) > 0.0001 then
+				ng.lastJam = jamNow
+				ng.lastJamClock = now
+			elseif (now - ng.lastJamClock) > 2.2 then
+				st = nil; ng.session = nil
+			end
+		end
+	end
+	if not st then
+		st = F.findNgamenSession(false)
+		if not st then
+			if ST.activePage == "ngamen" and (now - ng.lastUiRefresh) >= 0.4 then
+				ng.lastUiRefresh = now
+				pcall(F.renderNgamenTab)
+			end
+			return
+		end
+	end
+
+	local rem = F.getNgamenRemote()
+	if not rem then
+		ng.status = "Remote Remotes.Ngamen tidak ditemukan!"
+		return
+	end
+
+	local jam = tonumber(st.jam) or 0
+	local daftar = st.daftar
+	local total = #daftar
+	local jPas = math.max(0.05, tonumber(st.jPas) or 0.12)
+	local jOke = math.max(jPas + 0.04, tonumber(st.jOke) or 0.22)
+	local mel  = math.max(jOke + 0.04, tonumber(st.mel) or 0.27)
+
+	-- Majukan pointer scanIdx melewati not yang sudah selesai agar O(1) per frame
+	while ng.scanIdx <= total do
+		local n0 = daftar[ng.scanIdx]
+		local endT = (n0 and (tonumber(n0.akhir) or tonumber(n0.t))) or 0
+		if ng.sent[ng.scanIdx] and jam > (endT + 0.15) then
+			ng.scanIdx += 1
+		elseif jam > (endT + mel + 0.1) then
+			ng.scanIdx += 1
+		else
+			break
+		end
+	end
+
+	-- Cek maksimal 8 not terdekat yang aktif pada frame ini
+	local hiScan = math.min(total, ng.scanIdx + 8)
+	for idx = ng.scanIdx, hiScan do
+		local note = daftar[idx]
+		if note then
+			local tHit = tonumber(note.t) or 0
+			local tEnd = tonumber(note.akhir) or tHit
+			local jenis = tonumber(note.jenis) or 0
+
+			-- Auto-Track Slider (jenis == 1) selama bola berjalan dari kepala ke ekor
+			if C.ngamenSlider and jenis == 1 and jam >= (tHit - 0.02) and jam <= (tEnd + 0.08) then
+				local act = st.aktif and st.aktif[idx]
+				if type(act) == "table" then
+					act.lacak = true
+					act.lacakBaru = true
+					st.iIkut = idx
+					if type(act.hasil) == "table" and type(act.bagian) == "table" then
+						for bIdx, bg in ipairs(act.bagian) do
+							if jam >= (tHit + (tonumber(bg.t) or 0) - 0.02) then
+								act.hasil[bIdx] = 1
+							end
+						end
+					end
+				end
+			end
+
+			if not ng.sent[idx] then
+				-- Tentukan target jitter humanis per not sekali saja
+				local off = ng.offsets[idx]
+				if not off then
+					local wantOke = (C.ngamenMode == "natural") and (math.random() < 0.08)
+					if wantOke then
+						local sign = math.random() < 0.5 and -1 or 1
+						off = { grade = 1, delta = sign * (jPas + 0.015 + math.random() * math.max(0.01, (jOke - jPas) * 0.55)) }
+					else
+						local maxJ = (C.ngamenMode == "natural") and math.min(0.042, jPas * 0.35) or math.min(0.026, jPas * 0.22)
+						off = { grade = 2, delta = (math.random() * 2 - 1) * maxJ }
+					end
+					ng.offsets[idx] = off
+				end
+
+				local fireAt = tHit + off.delta
+				if jam >= fireAt and jam <= (tHit + jOke) then
+					if st.nilai[idx] == nil and not st.kepala[idx] then
+						local realErr = math.clamp(jam - tHit, -jOke, jOke)
+						local grade = math.abs(realErr) <= jPas and 2 or 1
+						ng.sent[idx] = true
+						st.kepala[idx] = true
+						st.nilai[idx] = grade
+						if type(st.selisih) == "table" then
+							table.insert(st.selisih, realErr)
+						end
+						if grade == 2 then
+							st.pas = (tonumber(st.pas) or 0) + 1
+							ng.hitsPas += 1
+						else
+							st.oke = (tonumber(st.oke) or 0) + 1
+							ng.hitsOke += 1
+						end
+						ng.totalHits += 1
+						st.combo = (tonumber(st.combo) or 0) + 1
+						st.comboMaks = math.max(tonumber(st.comboMaks) or 0, st.combo)
+
+						-- Bersihkan tampilan not tap agar tidak tertinggal di layar
+						if jenis == 0 and st.aktif and type(st.aktif[idx]) == "table" then
+							local fObj = st.aktif[idx].f
+							if fObj then pcall(function() fObj.Visible = false end) end
+						end
+
+						pcall(function() rem:FireServer("ketukOsu", idx, grade, realErr) end)
+					else
+						ng.sent[idx] = true
+					end
+				end
+			end
+		end
+	end
+
+	-- Update tampilan tab Auto Ngamen (throttle 0.25d agar ringan di mobile)
+	if ST.activePage == "ngamen" and (now - ng.lastUiRefresh) >= 0.25 then
+		ng.lastUiRefresh = now
+		pcall(F.renderNgamenTab)
+	end
+end
+
 ------------------- UI HELPERS -------------------
 local function New(cls, props, children)
 	local o = Instance.new(cls)
@@ -3499,6 +3763,11 @@ function F.syncControls()
 		local on = (key == "agentic" and C.sizingMode == "agentic") or (C.sizingMode == "manual" and key == tostring(C.orderPct))
 		b.BackgroundColor3 = on and (key == "agentic" and T.Purple or T.Lime) or T.CardSoft
 		b.TextColor3 = on and (key == "agentic" and Color3.new(1, 1, 1) or T.Ink) or T.Text
+	end
+	for mk, b in pairs(UI.ngamenModeBtns) do
+		local on = (C.ngamenMode == mk)
+		b.BackgroundColor3 = on and (mk == "perfect" and T.Lime or T.Cyan) or T.CardSoft
+		b.TextColor3 = on and T.Ink or T.Text
 	end
 	if UI.paperBadge then UI.paperBadge.Visible = C.paperTrade end
 end
@@ -3802,6 +4071,129 @@ function F.buildAutoPage(pAuto)
 	UI.logBox = New("TextLabel", { Position = UDim2.fromOffset(10, 176), Size = UDim2.new(1, -20, 1, -184), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.18, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = Color3.fromRGB(195, 225, 255), Text = "Bot siap! Nyalakan SMART AUTO-TRADE di kiri.", Parent = rightCard }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }) })
 end
 
+function F.buildNgamenPage(pNgamen)
+	local leftCard = makeGlassCard(pNgamen, { Size = UDim2.new(0.52, -5, 1, 0) })
+	local sc = New("ScrollingFrame", { Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 1, -16), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Lime, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = leftCard }, { New("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }) })
+
+	local ord = 0
+	local function addNgSwitch(title, sub, key, colOn, onChange)
+		ord += 1
+		local row = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.45, BorderSizePixel = 0, Parent = sc }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }) })
+		New("TextLabel", { Position = UDim2.fromOffset(8, 3), Size = UDim2.new(1, -74, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = title, Parent = row })
+		New("TextLabel", { Position = UDim2.fromOffset(8, 17), Size = UDim2.new(1, -74, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = sub, Parent = row })
+		local btn = New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(58, 22), BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+		local function paint()
+			btn.BackgroundColor3 = C[key] and colOn or T.Card
+			btn.TextColor3 = C[key] and T.Ink or T.Muted
+			btn.Text = C[key] and "AKTIF" or "MATI"
+		end
+		paint()
+		UI.toggles[key] = paint
+		bindClick(btn, function()
+			C[key] = not C[key]; paint(); F.saveConfig()
+			F.pushNgamenLog(title .. " -> " .. (C[key] and "AKTIF" or "MATI"))
+			if onChange then onChange(C[key]) end
+			pcall(F.renderNgamenTab)
+		end)
+	end
+
+	addNgSwitch("AUTO NGAMEN OSU (KETUK OTOMATIS)", "Ketuk setiap not tepat waktu (ketukOsu) langsung ke server!", "autoNgamen", T.Lime, function(on)
+		if on then
+			ST.ngamen.status = "Mencari sesi lagu Ngamen..."
+			F.findNgamenSession(true)
+			F.notify("Auto Ngamen Osu", "AKTIF! Mulai lagu Ngamen di game — not akan diketuk otomatis.", 4)
+		else
+			ST.ngamen.status = "MATI (aktifkan switch di atas)"
+		end
+	end)
+	addNgSwitch("AUTO-TRACK SLIDER & SPINNER", "Otomatis tahan jalur slider (lacak=true) agar combo tidak putus", "ngamenSlider", T.Cyan)
+
+	ord += 1
+	New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Cyan, Text = "MODE AKURASI TIMING (JITTER HUMANIS):", Parent = sc })
+	ord += 1
+	local mRow = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Parent = sc })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), Parent = mRow })
+	for _, md in ipairs({
+		{ id = "perfect", lbl = "PAS 100% (Perfect)" },
+		{ id = "natural", lbl = "Natural Pro (92% PAS)" },
+	}) do
+		local b = New("TextButton", { Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Text, Text = md.lbl, Parent = mRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+		bindClick(b, function()
+			C.ngamenMode = md.id; F.saveConfig(); F.syncControls()
+			F.pushNgamenLog("Mode akurasi -> " .. md.lbl)
+		end)
+		UI.ngamenModeBtns[md.id] = b
+	end
+
+	ord += 1
+	UI.btnNgamenScan = New("TextButton", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = T.Purple, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = Color3.new(1, 1, 1), Text = "SCAN / HUBUNGKAN SESI NGAMEN SEKARANG", Parent = sc }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	bindClick(UI.btnNgamenScan, function()
+		local st = F.findNgamenSession(true)
+		pcall(F.renderNgamenTab)
+		F.notify("Auto Ngamen", st and ("Terhubung ke: " .. tostring(st.l and st.l.judul or "Lagu aktif")) or "Belum ada lagu Ngamen berjalan. Mulai ngamen dulu!", 4)
+	end)
+
+	ord += 1
+	New("TextLabel", {
+		LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 72), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.25, BorderSizePixel = 0,
+		Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Muted,
+		Text = "CARA PAKAI AUTO NGAMEN:\n1. Nyalakan 'AUTO NGAMEN OSU' di atas (pilih PAS 100% atau Natural Pro).\n2. Mulai main Ngamen / pilih lagu di game seperti biasa.\n3. Bot membaca jadwal not langsung dari NgamenOsuUI & mengetuk tepat waktu (<= 0.03d dari beat) + auto-track slider tanpa ganggu Auto-Trade FLOP!",
+		Parent = sc,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+
+	-- Kanan: Monitor Live Lagu, Skor, Combo & Log Ngamen
+	local rightCard = makeGlassCard(pNgamen, { Position = UDim2.new(0.52, 5, 0, 0), Size = UDim2.new(0.48, -5, 1, 0) })
+	New("TextLabel", { Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "MONITOR AUTO NGAMEN LIVE", Parent = rightCard })
+
+	UI.ngamenStatusLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(10, 24), Size = UDim2.new(1, -20, 0, 34), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0,
+		Font = Enum.Font.GothamBold, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextColor3 = T.Cyan,
+		Text = "Status: MATI (aktifkan switch di kiri)", Parent = rightCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 7) }), New("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+
+	UI.ngamenStatsLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(10, 64), Size = UDim2.new(1, -20, 0, 68), BackgroundColor3 = Color3.fromRGB(22, 34, 60), BackgroundTransparency = 0.2, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Text,
+		Text = "Lagu   : -\nProgres: 0 / 0 not (0.0d)\nHasil  : PAS 0 | OKE 0 | MISS 0\nCombo  : 0 (Max 0) | Skor: 0", Parent = rightCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 7) }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+
+	UI.ngamenLogLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(10, 138), Size = UDim2.new(1, -20, 1, -146), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.18, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = Color3.fromRGB(195, 225, 255),
+		Text = "Log Auto Ngamen siap. Nyalakan switch & mulai lagu di game.", Parent = rightCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }) })
+end
+
+function F.renderNgamenTab()
+	local ng = ST.ngamen
+	local st = ng.session
+	if UI.ngamenStatusLbl and UI.ngamenStatusLbl.Parent then
+		UI.ngamenStatusLbl.Text = "Status: " .. tostring(C.autoNgamen and ng.status or "MATI (aktifkan switch di kiri)")
+		UI.ngamenStatusLbl.TextColor3 = (C.autoNgamen and st) and T.Green or (C.autoNgamen and T.Amber or T.Muted)
+	end
+	if UI.ngamenStatsLbl and UI.ngamenStatsLbl.Parent then
+		if st and type(st.daftar) == "table" then
+			local l = st.l or {}
+			local jam = tonumber(st.jam) or 0
+			local dur = tonumber(l.dur) or 0
+			local total = #st.daftar
+			local done = math.min(total, math.max(0, ng.scanIdx - 1))
+			UI.ngamenStatsLbl.Text = ("Lagu   : %s (BPM %.0f • Lv.%s)\nProgres: %d/%d not (%.1fd / %.0fd)\nHasil  : PAS %d | OKE %d | MISS %d (Bot: %d)\nCombo  : %d (Max %d) | Skor: %d | Uang: %s"):format(
+				tostring(l.judul or "-"), tonumber(l.bpm) or 0, tostring(st.tingkat or l.tingkat or 1),
+				done, total, jam, dur,
+				tonumber(st.pas) or 0, tonumber(st.oke) or 0, tonumber(st.meleset) or 0, ng.totalHits,
+				tonumber(st.combo) or 0, tonumber(st.comboMaks) or 0, tonumber(st.skor) or 0,
+				F.formatRp(tonumber(st.uang) or 0)
+			)
+		else
+			UI.ngamenStatsLbl.Text = ("Lagu   : Menunggu lagu Ngamen aktif...\nProgres: -\nTotal Bot Sesi: PAS %d | OKE %d (%d ketukan)\nRemote : %s"):format(
+				ng.hitsPas, ng.hitsOke, ng.totalHits, F.getNgamenRemote() and "Remotes.Ngamen SIAP" or "Belum ditemukan"
+			)
+		end
+	end
+	ST.dirtyTabs.ngamen = false
+end
+
 function F.buildWalletHistoryPage(pDom)
 	local leftCol = New("Frame", { Size = UDim2.new(0.52, -5, 1, 0), BackgroundTransparency = 1, Parent = pDom })
 	local portoCard = makeGlassCard(leftCol, { Size = UDim2.new(1, 0, 0.56, -4) })
@@ -3983,18 +4375,19 @@ function F.buildUI()
 	UI.kpiPnl12Val, UI.kpiPnl12Sub = mkKpi(4, "UNTUNG/RUGI 12J",  T.Green)
 	UI.kpiNetVal,   UI.kpiNetSub   = mkKpi(5, "UNTUNG BERSIH",    T.Amber)
 
-	-- 4 Tab Sederhana
+	-- 5 Tab Sederhana (Pasar & Analisa | Auto-Trade | Auto Ngamen | Dompet & Riwayat | Pengaturan)
 	local navRow = New("Frame", { Position = UDim2.fromOffset(12, 110), Size = UDim2.new(1, -24, 0, 28), BackgroundTransparency = 1, Parent = UI.mainWin })
-	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = navRow })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = navRow })
 	local pHost = New("Frame", { Position = UDim2.fromOffset(12, 144), Size = UDim2.new(1, -24, 1, -156), BackgroundTransparency = 1, Parent = UI.mainWin })
 
 	for idx, def in ipairs({
 		{ id = "market", label = "Pasar & Analisa" },
 		{ id = "auto",   label = "Auto-Trade" },
+		{ id = "ngamen", label = "Auto Ngamen" },
 		{ id = "dompet", label = "Dompet & Riwayat" },
 		{ id = "config", label = "Pengaturan" },
 	}) do
-		local b = New("TextButton", { LayoutOrder = idx, Size = UDim2.new(0.25, -5, 1, 0), BackgroundColor3 = T.Card, BackgroundTransparency = 0.30, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 11, TextColor3 = T.Text, Text = def.label, ZIndex = 5, Parent = navRow }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.78 }) })
+		local b = New("TextButton", { LayoutOrder = idx, Size = UDim2.new(0.20, -4, 1, 0), BackgroundColor3 = T.Card, BackgroundTransparency = 0.30, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Text, Text = def.label, ZIndex = 5, Parent = navRow }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.78 }) })
 		local pg = New("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, Parent = pHost })
 		bindClick(b, function() F.switchPage(def.id) end)
 		UI.navBtns[def.id] = b
@@ -4005,6 +4398,7 @@ function F.buildUI()
 	for _, step in ipairs({
 		{ "MarketPage", function() F.buildMarketPage(UI.pages.market) end },
 		{ "AutoPage",   function() F.buildAutoPage(UI.pages.auto) end },
+		{ "NgamenPage", function() F.buildNgamenPage(UI.pages.ngamen) end },
 		{ "DompetPage", function() F.buildWalletHistoryPage(UI.pages.dompet) end },
 		{ "ConfigPage", function() F.buildConfigPage(UI.pages.config) end },
 		{ "BindAct",    F.bindActions },
@@ -4514,6 +4908,12 @@ function F.refreshAllUI(forceAll)
 	else
 		ST.dirtyTabs.auto = true
 	end
+	if forceAll or ST.activePage == "ngamen" then
+		local okN, errN = pcall(F.renderNgamenTab)
+		if not okN then F.pushLog("Ngamen UI err: " .. tostring(errN)) end
+	else
+		ST.dirtyTabs.ngamen = true
+	end
 	if forceAll or ST.activePage == "dompet" then
 		local okD, errD = pcall(F.refreshWalletAndHistory, kpi)
 		if not okD then F.pushLog("Dompet UI err: " .. tostring(errD)) end
@@ -4897,9 +5297,9 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] Pure FLOP Physics Audit + Edge Sizing v6.0 (0ms Fisika + Fee 0.6% Guard + Anti-Churn + Eco Web) loaded!")
-F.pushLog("Terminal v6.0 aktif — Analisa Fisika FLOP Murni + Edge Sizing & Anti-Churn siap...")
-F.notify("FLOP Smart AI v6.0", "Aktif! Tombol Analisa Fisika FLOP + Alokasi % Murni Fisika & Anti-Churn.", 4)
+print("[FlopAI] Pure FLOP Physics + Auto Ngamen Osu v6.1 (0ms Fisika + Fee 0.6% + Anti-Churn + Auto Ngamen) loaded!")
+F.pushLog("Terminal v6.1 aktif — Analisa Fisika FLOP + Auto-Trade + Tab Auto Ngamen Osu siap...")
+F.notify("FLOP Smart AI v6.1", "Aktif! Fisika FLOP v6 + Tab Baru Auto Ngamen Osu siap dipakai.", 4)
 
 -- Timer 60d berbasis RunService.Heartbeat (anti-beku, 0 Tween, 0.5d throttle, otomatis putus saat close)
 do
@@ -4908,6 +5308,8 @@ do
 	local prevSisa = 60
 	ST.conns[#ST.conns + 1] = S.RunService.Heartbeat:Connect(function()
 		if not ST.alive then return end
+		-- Auto Ngamen Osu berjalan presisi tiap frame (~16ms) HANYA saat C.autoNgamen aktif
+		if C.autoNgamen then pcall(F.stepAutoNgamen) end
 		local now = os.clock()
 		if (now - lastBeat) < 0.5 then return end
 		lastBeat = now
