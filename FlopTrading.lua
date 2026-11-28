@@ -1,12 +1,8 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v5.3 — QUANT TELEMETRY + HERMES LEARNER)
+--  FlopTradingAI_Standalone.lua (v5.2 — AI SIGNAL RADAR)
 --  Glassmorphism FLOP Trading Terminal (4 Tab Sederhana)
---  + Quant Telemetry v5.3: Ring Buffer 180t + Regime/ACF/S-R/BB
---    + Cross-Market Breadth 19 Aset + Koridor 60d ±1σ Anti-Halusinasi
---  + Hermes-Style Long Learner: Auto-tulis & pelajari terus-menerus
---    AxaHub/FlopAI_Brain.json & AxaHub/FlopAI_Memory.md (Self-Calibrating)
 --  + AI Signal Radar: Prediksi Rupiah +60d / +3m / +5m / +10m
---    + Entry/TP Rp + Noise Gate + Auto Hit-Rate & Range 60d
+--    + Entry/TP Rp + Anti-Halusinasi + Auto Hit-Rate 60d
 --  + 1-Klik Bagikan Sinyal (Kirim Discord + Copy ke Teman)
 --  + Smart Unlimited Profit (Min 500M, Max 0 = Unlimited Ride!
 --    Kunci untung seketika sebelum DROP jauh + Anti-Jual Minus)
@@ -39,8 +35,6 @@ S.LocalPlayer = S.Players.LocalPlayer or S.Players.PlayerAdded:Wait()
 local STORAGE_FOLDER = "AxaHub"
 local CONFIG_FILE    = STORAGE_FOLDER .. "/FlopAI_Config.json"
 local MEMORY_FILE    = STORAGE_FOLDER .. "/FlopAI_Memory.json"
-local BRAIN_FILE     = STORAGE_FOLDER .. "/FlopAI_Brain.json"
-local MEMORY_MD_FILE = STORAGE_FOLDER .. "/FlopAI_Memory.md"
 local PAPER_FILE     = STORAGE_FOLDER .. "/FlopAI_Paper.json"
 local DEFAULT_SCRIPT = STORAGE_FOLDER .. "/FlopAI_Standalone.lua"
 
@@ -192,8 +186,6 @@ local ST = {
 	ASET_BY_ID       = {},
 	rawHargaCache    = nil,
 	hargaMap         = {},
-	extHistMap       = {}, -- Extended live ring buffer hingga 180 tick per aset
-	marketBreadth    = { regime = "MIXED_CHOP", up1 = 0, dn1 = 0, up3 = 0, dn3 = 0, total = 0, avg1 = 0, avg3 = 0, avg5 = 0, sectors = {}, summary = "Pasar: menunggu data" },
 	currentJam       = 0,
 	lastProcessedJam = -1,
 	beritaList       = {},
@@ -223,7 +215,6 @@ local ST = {
 	sellAllFlag      = false,
 	lastTradeTick    = {},
 	entryTickById    = {},
-	entryRegimeById  = {},
 	peakPnlById      = {},
 	peakRpById       = {},
 	dcaDoneById      = {},
@@ -234,7 +225,6 @@ local ST = {
 	aiVerdictById    = {},
 	aiPending60s     = {},
 	memory           = { version = 1, assets = {}, ai60sStats = { total = 0, correct = 0, maePctSum = 0 } },
-	hermesBrain      = nil,
 
 	sessionStartTs   = os.time(),
 	sessionStartNet  = nil,
@@ -498,252 +488,12 @@ end
 function F.saveConfig() return F.saveJson(CONFIG_FILE, C) end
 function F.saveMemory() return F.saveJson(MEMORY_FILE, ST.memory) end
 
-function F.saveText(path, str)
-	if not writefile then return false end
-	F.ensureFolder()
-	return pcall(writefile, path, tostring(str or ""))
-end
-
-function F.loadText(path)
-	if not (isfile and readfile) then return nil end
-	local okE, ex = pcall(isfile, path)
-	if not (okE and ex) then return nil end
-	local okR, raw = pcall(readfile, path)
-	return (okR and type(raw) == "string") and raw or nil
-end
-
-------------------- HERMES-STYLE LONG-TERM LEARNER (FlopAI_Brain.json + FlopAI_Memory.md) -------------------
-function F.makeFreshBrain()
-	return {
-		version = 1,
-		updatedAt = os.time(),
-		bias60sPct = 0, -- EMA error (aktual% - prediksi%) untuk kalibrasi anti-halusinasi otomatis
-		rangeHits = 0,
-		rangeTotal = 0,
-		regimeStats = {},   -- [regime] = { predTotal, predHit, tradeWins, tradeLosses, avgPnlPct }
-		assetStats = {},    -- [id] = { predTotal, predHit, biasPct, tradeWins, tradeLosses, lastNote }
-		recentGrades = {},  -- max 15 riwayat penilaian 60d terbaru
-		tradeEpisodes = {}, -- max 20 riwayat transaksi selesai + pelajaran
-		lessons = {         -- Playbook inti gaya Hermes Agent (terus ditambah & disaring AI)
-			{ ts = os.time(), tag = "CORE", text = "Noise 60d aset liar (vol 4-5%) jauh lebih besar dr tarikan 1 tick -> utamakan arah +5m/+10m & skip RANDOM_CHOP." },
-			{ ts = os.time(), tag = "CORE", text = "Berita merah FLOP bersifat reaktif (muncul setelah drop 8-15%); tunggu akselerasi berhenti sebelum serok dasar." },
-			{ ts = os.time(), tag = "CORE", text = "Saat Market Breadth BEAR_CRASH (>=65% aset merah), hanya beli jika Bottom Rebound dalam + diskon >=10%." },
-		},
-	}
-end
-
-function F.renderHermesMarkdown(b)
-	local lines = {
-		"# FLOP Agentic Long-Term Memory (Hermes Learner v5.3)",
-		"",
-		("- **Updated:** `%s`"):format(os.date("%Y-%m-%d %H:%M:%S", b.updatedAt or os.time())),
-		("- **Kalibrasi Bias 60d:** `%+.2f%%` (positif = AI terlalu pesimis, negatif = AI terlalu optimis)"):format(b.bias60sPct or 0),
-	}
-	local hrPct, hrN, mae = F.getAi60sHitRate()
-	local rngPct = (b.rangeTotal or 0) > 0 and ((b.rangeHits or 0) / b.rangeTotal * 100) or 0
-	table.insert(lines, ("- **Akurasi Arah 60d:** `%s` | **Akurasi Koridor ±1σ:** `%.0f%% (%d)` | **MAE:** `%.2f%%`"):format(
-		hrPct and ("%.0f%% (%d)"):format(hrPct, hrN) or "Belum dinilai", rngPct, b.rangeTotal or 0, mae or 0
-	))
-	table.insert(lines, "")
-	table.insert(lines, "## 1. Playbook & Pelajaran Jangka Panjang (Distilled Lessons)")
-	for i = 1, math.min(18, #(b.lessons or {})) do
-		local ls = b.lessons[i]
-		table.insert(lines, ("- **[%s]** %s"):format(tostring(ls.tag or "GEN"), tostring(ls.text or "")))
-	end
-	table.insert(lines, "")
-	table.insert(lines, "## 2. Performa Rezim Pasar (Prediksi & Trade)")
-	local hasReg = false
-	for reg, rs in pairs(b.regimeStats or {}) do
-		hasReg = true
-		local pWr = (rs.predTotal or 0) > 0 and ((rs.predHit or 0) / rs.predTotal * 100) or 0
-		local tTot = (rs.tradeWins or 0) + (rs.tradeLosses or 0)
-		local tWr = tTot > 0 and ((rs.tradeWins or 0) / tTot * 100) or 0
-		table.insert(lines, ("- `%s`: Prediksi %.0f%% (%d) | Trade %.0f%% (%dW/%dL)"):format(
-			reg, pWr, rs.predTotal or 0, tWr, rs.tradeWins or 0, rs.tradeLosses or 0
-		))
-	end
-	if not hasReg then table.insert(lines, "- Belum ada data rezim tercatat.") end
-	table.insert(lines, "")
-	table.insert(lines, "## 3. Audit Sinyal 60d Terakhir (Self-Calibration)")
-	if #(b.recentGrades or {}) == 0 then
-		table.insert(lines, "- Belum ada sinyal 60d yang dinilai.")
-	else
-		for i = 1, math.min(8, #b.recentGrades) do
-			local g = b.recentGrades[i]
-			table.insert(lines, ("- `%s` [%s] %s | Pred %s (%s) vs Aktual %s (%+.1f%%) | Range:%s"):format(
-				tostring(g.id), tostring(g.regime or "-"), g.hit and "TEPAT" or "MELESET",
-				tostring(g.predDir), F.formatRp(g.predPrice or 0), F.formatRp(g.actualPrice or 0),
-				g.actualPct or 0, g.inRange and "OK" or "OUT"
-			))
-		end
-	end
-	table.insert(lines, "")
-	table.insert(lines, "## 4. Riwayat Episode Trade (Win/Loss Reflection)")
-	if #(b.tradeEpisodes or {}) == 0 then
-		table.insert(lines, "- Belum ada trade selesai tercatat.")
-	else
-		for i = 1, math.min(8, #b.tradeEpisodes) do
-			local ep = b.tradeEpisodes[i]
-			table.insert(lines, ("- `%s` [%s] %s (%+.1f%%): %s"):format(
-				tostring(ep.id), tostring(ep.regime or "-"), ep.win and "WIN" or "LOSS",
-				ep.pnlPct or 0, tostring(ep.note or "")
-			))
-		end
-	end
-	return table.concat(lines, "\n") .. "\n"
-end
-
-function F.saveHermesBrain()
-	if type(ST.hermesBrain) ~= "table" then ST.hermesBrain = F.makeFreshBrain() end
-	ST.hermesBrain.updatedAt = os.time()
-	F.saveJson(BRAIN_FILE, ST.hermesBrain)
-	F.saveText(MEMORY_MD_FILE, F.renderHermesMarkdown(ST.hermesBrain))
-end
-
-function F.loadHermesBrain()
-	local sv = F.loadJson(BRAIN_FILE)
-	if type(sv) == "table" and type(sv.lessons) == "table" then
-		sv.regimeStats   = type(sv.regimeStats) == "table" and sv.regimeStats or {}
-		sv.assetStats    = type(sv.assetStats) == "table" and sv.assetStats or {}
-		sv.recentGrades  = type(sv.recentGrades) == "table" and sv.recentGrades or {}
-		sv.tradeEpisodes = type(sv.tradeEpisodes) == "table" and sv.tradeEpisodes or {}
-		sv.bias60sPct    = tonumber(sv.bias60sPct) or 0
-		sv.rangeHits     = tonumber(sv.rangeHits) or 0
-		sv.rangeTotal    = tonumber(sv.rangeTotal) or 0
-		ST.hermesBrain = sv
-	else
-		ST.hermesBrain = F.makeFreshBrain()
-		F.saveHermesBrain()
-	end
-	-- Pastikan FlopAI_Memory.md selalu tersedia di folder AxaHub untuk dibaca user / agent
-	if not F.loadText(MEMORY_MD_FILE) then
-		F.saveText(MEMORY_MD_FILE, F.renderHermesMarkdown(ST.hermesBrain))
-	end
-end
-
-function F.addHermesLesson(tag, text)
-	local clean = F.trim(tostring(text or "")):gsub("[\r\n]+", " "):sub(1, 140)
-	if #clean < 14 then return false end
-	if type(ST.hermesBrain) ~= "table" then ST.hermesBrain = F.makeFreshBrain() end
-	local low = clean:lower()
-	for _, ex in ipairs(ST.hermesBrain.lessons) do
-		if tostring(ex.text or ""):lower() == low then return false end
-	end
-	table.insert(ST.hermesBrain.lessons, 1, { ts = os.time(), tag = tostring(tag or "AI"), text = clean })
-	-- Pertahankan 15 pelajaran AI terbaru + 3 aturan CORE agar MEMORY.md selalu tajam & hemat token
-	while #ST.hermesBrain.lessons > 18 do
-		local remIdx = #ST.hermesBrain.lessons
-		for k = #ST.hermesBrain.lessons, 1, -1 do
-			if ST.hermesBrain.lessons[k].tag ~= "CORE" then remIdx = k; break end
-		end
-		table.remove(ST.hermesBrain.lessons, remIdx)
-	end
-	F.saveHermesBrain()
-	return true
-end
-
-function F.recordGradeToBrain(id, regime, hit, inRange, predDir, predPrice, actualPrice, predPct, actualPct)
-	if type(ST.hermesBrain) ~= "table" then ST.hermesBrain = F.makeFreshBrain() end
-	local b = ST.hermesBrain
-	local errDelta = (actualPct or 0) - (predPct or 0)
-	b.bias60sPct = math.clamp((b.bias60sPct or 0) * 0.80 + errDelta * 0.20, -4.0, 4.0)
-	if inRange ~= nil then
-		b.rangeTotal = (b.rangeTotal or 0) + 1
-		if inRange then b.rangeHits = (b.rangeHits or 0) + 1 end
-	end
-	local reg = tostring(regime or "UNKNOWN")
-	local rs = b.regimeStats[reg]
-	if not rs then rs = { predTotal = 0, predHit = 0, tradeWins = 0, tradeLosses = 0 }; b.regimeStats[reg] = rs end
-	rs.predTotal += 1
-	if hit then rs.predHit += 1 end
-
-	local as = b.assetStats[id]
-	if not as then as = { predTotal = 0, predHit = 0, biasPct = 0, tradeWins = 0, tradeLosses = 0 }; b.assetStats[id] = as end
-	as.predTotal += 1
-	if hit then as.predHit += 1 end
-	as.biasPct = math.clamp((as.biasPct or 0) * 0.75 + errDelta * 0.25, -5.0, 5.0)
-
-	table.insert(b.recentGrades, 1, {
-		ts = os.time(), id = id, regime = reg, hit = hit, inRange = inRange,
-		predDir = predDir, predPrice = predPrice, actualPrice = actualPrice, actualPct = actualPct,
-	})
-	while #b.recentGrades > 15 do table.remove(b.recentGrades) end
-	F.saveHermesBrain()
-end
-
-function F.recordTradeLesson(id, pnlRp, pnlPct, entryRegime, reasonText)
-	if type(ST.hermesBrain) ~= "table" then ST.hermesBrain = F.makeFreshBrain() end
-	local b = ST.hermesBrain
-	local win = (pnlRp or 0) >= 0
-	local reg = tostring(entryRegime or "UNKNOWN")
-	local rs = b.regimeStats[reg]
-	if not rs then rs = { predTotal = 0, predHit = 0, tradeWins = 0, tradeLosses = 0 }; b.regimeStats[reg] = rs end
-	if win then rs.tradeWins += 1 else rs.tradeLosses += 1 end
-	local as = b.assetStats[id]
-	if not as then as = { predTotal = 0, predHit = 0, biasPct = 0, tradeWins = 0, tradeLosses = 0 }; b.assetStats[id] = as end
-	if win then as.tradeWins += 1 else as.tradeLosses += 1 end
-	table.insert(b.tradeEpisodes, 1, {
-		ts = os.time(), id = id, regime = reg, win = win, pnlPct = pnlPct or 0,
-		note = tostring(reasonText or ""):sub(1, 90),
-	})
-	while #b.tradeEpisodes > 20 do table.remove(b.tradeEpisodes) end
-	F.saveHermesBrain()
-end
-
-function F.getRegimeTrustPenalty(regime)
-	local b = ST.hermesBrain
-	local rs = b and b.regimeStats and b.regimeStats[tostring(regime or "")]
-	if not rs then return 0 end
-	local tTot = (rs.tradeWins or 0) + (rs.tradeLosses or 0)
-	if tTot >= 4 and ((rs.tradeWins or 0) / tTot) < 0.35 then return -1 end
-	if (rs.predTotal or 0) >= 6 and ((rs.predHit or 0) / rs.predTotal) < 0.38 then return -1 end
-	return 0
-end
-
-function F.getHermesPromptContext(assetId, regime)
-	local b = ST.hermesBrain or F.makeFreshBrain()
-	local out = {}
-	local hrPct, hrN, mae = F.getAi60sHitRate()
-	local rngPct = (b.rangeTotal or 0) > 0 and ((b.rangeHits or 0) / b.rangeTotal * 100) or 0
-	table.insert(out, ("Kalibrasi Hermes: HitArah=%s | HitKoridor=%.0f%% | MAE=%.2f%% | BiasGlobal=%+.2f%%"):format(
-		hrPct and ("%.0f%%(%d)"):format(hrPct, hrN) or "baru", rngPct, mae or 0, b.bias60sPct or 0
-	))
-	local as = b.assetStats and b.assetStats[assetId]
-	if as and (as.predTotal or 0) > 0 then
-		table.insert(out, ("Memori %s: Akurasi %.0f%% (%d) | Bias=%+.2f%% | Trade %dW/%dL"):format(
-			assetId, (as.predHit / as.predTotal) * 100, as.predTotal, as.biasPct or 0, as.tradeWins or 0, as.tradeLosses or 0
-		))
-	end
-	local rs = b.regimeStats and b.regimeStats[tostring(regime or "")]
-	if rs and (rs.predTotal or 0) > 0 then
-		table.insert(out, ("Memori Rezim %s: Akurasi %.0f%% (%d) | Trade %dW/%dL"):format(
-			tostring(regime), (rs.predHit / rs.predTotal) * 100, rs.predTotal, rs.tradeWins or 0, rs.tradeLosses or 0
-		))
-	end
-	local gList = {}
-	for i = 1, math.min(4, #(b.recentGrades or {})) do
-		local g = b.recentGrades[i]
-		gList[#gList + 1] = ("%s:%s(%s->%+.1f%%)"):format(g.id, g.hit and "OK" or "MISS", g.predDir, g.actualPct or 0)
-	end
-	if #gList > 0 then table.insert(out, "Audit 4 sinyal terakhir: " .. table.concat(gList, ", ")) end
-	local lList = {}
-	for _, ls in ipairs(b.lessons or {}) do
-		if ls.tag == assetId or ls.tag == regime or ls.tag == "CORE" then
-			lList[#lList + 1] = ("[%s]%s"):format(ls.tag, ls.text)
-			if #lList >= 3 then break end
-		end
-	end
-	if #lList > 0 then table.insert(out, "Pelajaran Hermes: " .. table.concat(lList, " | ")) end
-	return table.concat(out, "\n")
-end
-
 function F.loadMemory()
 	local sv = F.loadJson(MEMORY_FILE)
 	if type(sv) == "table" and type(sv.assets) == "table" then
 		if type(sv.ai60sStats) ~= "table" then sv.ai60sStats = { total = 0, correct = 0, maePctSum = 0 } end
 		ST.memory = sv
 	end
-	F.loadHermesBrain()
 end
 
 function F.getWalletUang()
@@ -910,36 +660,6 @@ function F.loadOptionalModulesAsync()
 	end)
 end
 
--- Jahit histori live 49 tick server menjadi Ring Buffer hingga 180 tick agar S/R & rezim jangka panjang terbaca!
-function F.stitchExtendedHistory(id, hist, jam)
-	if type(hist) ~= "table" or #hist < 2 then return end
-	local ext = ST.extHistMap[id]
-	local j = tonumber(jam) or 0
-	if not ext or type(ext.prices) ~= "table" or #ext.prices < 2 or j < (ext.lastJam or 0) or (j - (ext.lastJam or 0)) >= #hist then
-		local copy = {}
-		for i = 1, #hist do copy[i] = hist[i] end
-		ST.extHistMap[id] = { lastJam = j, prices = copy }
-		return
-	end
-	local delta = j - ext.lastJam
-	if delta > 0 then
-		local startIdx = math.max(1, #hist - delta + 1)
-		for i = startIdx, #hist do
-			table.insert(ext.prices, hist[i])
-		end
-		while #ext.prices > 180 do table.remove(ext.prices, 1) end
-		ext.lastJam = j
-	else
-		ext.prices[#ext.prices] = hist[#hist]
-	end
-end
-
-function F.getChartHist(id)
-	local ext = ST.extHistMap[id]
-	if ext and type(ext.prices) == "table" and #ext.prices >= 5 then return ext.prices end
-	return ST.hargaMap[id]
-end
-
 function F.readMarketSnapshot()
 	local raw = S.ReplicatedStorage:GetAttribute("FlopHarga")
 	local jam = S.ReplicatedStorage:GetAttribute("FlopJam")
@@ -958,9 +678,6 @@ function F.readMarketSnapshot()
 			local okR, hist = pcall(ST.PasarData.riwayat, a.id, 49, ST.currentJam)
 			if okR and type(hist) == "table" and #hist > 0 then ST.hargaMap[a.id] = hist end
 		end
-	end
-	for id, hist in pairs(ST.hargaMap) do
-		F.stitchExtendedHistory(id, hist, ST.currentJam)
 	end
 	local rawB = S.ReplicatedStorage:GetAttribute("FlopBerita")
 	if type(rawB) == "string" then
@@ -1187,151 +904,6 @@ function F.getRecentNews(id, jam)
 	return math.clamp(score, -1, 1), txt
 end
 
-function F.getAllRecentNews(id, jam, maxCount)
-	local list = {}
-	for _, b in ipairs(ST.beritaList) do
-		if b.id == id then
-			local age = jam - (tonumber(b.n) or 0)
-			if age >= 0 and age <= 15 then
-				list[#list + 1] = ("%s%.1f%% (%dm lalu): %s"):format(b.a > 0 and "+" or "-", math.abs(b.p or 0), age, F.getBeritaAlasan(b))
-				if #list >= (maxCount or 3) then break end
-			end
-		end
-	end
-	return list
-end
-
--- Cross-Market Breadth (19 aset sekaligus): membaca rezim global PasarMesin2 secara realtime!
-function F.computeMarketBreadth()
-	local up1, dn1, up3, dn3, up5, dn5, tot = 0, 0, 0, 0, 0, 0, 0
-	local s1, s3, s5 = 0, 0, 0
-	local sec = { Kripto = { s = 0, n = 0 }, Saham = { s = 0, n = 0 }, Global = { s = 0, n = 0 } }
-	for _, a in ipairs(ST.ASET_LIST) do
-		if a.jenis ~= "Valas" then
-			local h = ST.hargaMap[a.id]
-			if type(h) == "table" and #h >= 6 then
-				local n = #h
-				local p0 = h[n]
-				local c1 = h[n - 1] > 0 and ((p0 / h[n - 1] - 1) * 100) or 0
-				local c3 = h[n - 3] > 0 and ((p0 / h[n - 3] - 1) * 100) or 0
-				local c5 = h[n - 5] > 0 and ((p0 / h[n - 5] - 1) * 100) or 0
-				tot += 1; s1 += c1; s3 += c3; s5 += c5
-				if c1 > 0.1 then up1 += 1 elseif c1 < -0.1 then dn1 += 1 end
-				if c3 > 0.2 then up3 += 1 elseif c3 < -0.2 then dn3 += 1 end
-				if c5 > 0.3 then up5 += 1 elseif c5 < -0.3 then dn5 += 1 end
-				local bucket = sec[a.jenis]
-				if bucket then bucket.s += c3; bucket.n += 1 end
-			end
-		end
-	end
-	local avg1 = tot > 0 and (s1 / tot) or 0
-	local avg3 = tot > 0 and (s3 / tot) or 0
-	local avg5 = tot > 0 and (s5 / tot) or 0
-	local reg = "MIXED_CHOP"
-	if tot >= 4 then
-		if (up3 / tot) >= 0.65 and avg3 >= 0.7 then reg = "BULL_WAVE"
-		elseif (dn3 / tot) >= 0.65 and avg3 <= -0.7 then reg = "BEAR_CRASH"
-		end
-	end
-	local kAvg = sec.Kripto.n > 0 and (sec.Kripto.s / sec.Kripto.n) or 0
-	local shAvg = sec.Saham.n > 0 and (sec.Saham.s / sec.Saham.n) or 0
-	local glAvg = sec.Global.n > 0 and (sec.Global.s / sec.Global.n) or 0
-	ST.marketBreadth = {
-		regime = reg, up1 = up1, dn1 = dn1, up3 = up3, dn3 = dn3, up5 = up5, dn5 = dn5, total = tot,
-		avg1 = avg1, avg3 = avg3, avg5 = avg5,
-		sectors = { Kripto = kAvg, Saham = shAvg, Global = glAvg },
-		summary = ("%s (%d/%d hijau 3t, avg3t %+.1f%% | Kripto %+.1f%%, Saham %+.1f%%, Global %+.1f%%)"):format(
-			reg, up3, tot, avg3, kAvg, shAvg, glAvg
-		),
-	}
-	return ST.marketBreadth
-end
-
--- Hitung Statistik Kuantitatif Eksak (Realized Vol, ACF(1), Support/Resistance, Bollinger %B, Streak) tanpa membebani AI!
-function F.computeQuantStats(arr, endIdx, vol)
-	local price = arr[endIdx] or 0
-	local win = math.min(endIdx - 1, 36)
-	local rets = {}
-	for i = math.max(2, endIdx - win + 1), endIdx do
-		if arr[i - 1] > 0 and arr[i] > 0 then
-			rets[#rets + 1] = math.log(arr[i] / arr[i - 1])
-		end
-	end
-	local meanR, varR = 0, 0
-	for _, r in ipairs(rets) do meanR += r end
-	if #rets > 0 then meanR /= #rets end
-	for _, r in ipairs(rets) do varR += (r - meanR) ^ 2 end
-	local realVol = #rets > 2 and math.sqrt(varR / (#rets - 1)) or vol
-	local volRatio = realVol / math.max(0.002, vol)
-
-	-- Autokorelasi lag-1 (ACF1): >0.14 = trending, <-0.14 = mean-reverting/chop
-	local cov, den = 0, 0
-	for i = 2, #rets do
-		cov += (rets[i] - meanR) * (rets[i - 1] - meanR)
-	end
-	for i = 1, #rets do den += (rets[i] - meanR) ^ 2 end
-	local acf1 = den > 1e-10 and math.clamp(cov / den, -1, 1) or 0
-
-	-- Mean return 5 tick terakhir untuk drift rezim
-	local avgRet5, c5n = 0, 0
-	for i = math.max(1, #rets - 4), #rets do avgRet5 += rets[i]; c5n += 1 end
-	if c5n > 0 then avgRet5 /= c5n end
-
-	-- Bollinger Band %B (20 tick)
-	local bbStart = math.max(1, endIdx - 19)
-	local bbN = endIdx - bbStart + 1
-	local bbMean, bbVar = 0, 0
-	for i = bbStart, endIdx do bbMean += arr[i] end
-	bbMean /= math.max(1, bbN)
-	for i = bbStart, endIdx do bbVar += (arr[i] - bbMean) ^ 2 end
-	local bbStd = math.sqrt(bbVar / math.max(1, bbN))
-	local bbLo, bbHi = bbMean - 2 * bbStd, bbMean + 2 * bbStd
-	local bbPos = (bbHi - bbLo) > 1e-6 and math.clamp((price - bbLo) / (bbHi - bbLo), 0, 1) or 0.5
-
-	-- Swing Support (S1) & Resistance (R1) dari seluruh histori
-	local s1, r1 = nil, nil
-	local loAll, hiAll = math.huge, -math.huge
-	for i = 1, endIdx do
-		if arr[i] < loAll then loAll = arr[i] end
-		if arr[i] > hiAll then hiAll = arr[i] end
-		if i > 1 and i < endIdx then
-			if arr[i] <= arr[i - 1] and arr[i] <= arr[i + 1] and arr[i] <= price then
-				if not s1 or arr[i] > s1 then s1 = arr[i] end
-			end
-			if arr[i] >= arr[i - 1] and arr[i] >= arr[i + 1] and arr[i] >= price then
-				if not r1 or arr[i] < r1 then r1 = arr[i] end
-			end
-		end
-	end
-	s1 = s1 or loAll
-	r1 = r1 or hiAll
-
-	-- Streak candle berturut-turut (+3 = 3 hijau, -4 = 4 merah)
-	local streak = 0
-	for i = endIdx, 2, -1 do
-		local d = arr[i] - arr[i - 1]
-		if d > 0 then
-			if streak < 0 then break end
-			streak += 1
-		elseif d < 0 then
-			if streak > 0 then break end
-			streak -= 1
-		else
-			break
-		end
-	end
-
-	return {
-		realVol = realVol, volRatio = volRatio, acf1 = acf1, avgRet5 = avgRet5,
-		bbPos = bbPos, s1 = s1, r1 = r1,
-		distS1Pct = price > 0 and ((price / math.max(1e-6, s1) - 1) * 100) or 0,
-		distR1Pct = price > 0 and ((r1 / price - 1) * 100) or 0,
-		streak = streak, ema20 = calcEMA(arr, 20, endIdx),
-		rsi7 = calcRSI(arr, 7, endIdx), rsi14 = calcRSI(arr, 14, endIdx),
-		histLen = endIdx,
-	}
-end
-
 function F.makeHumanReason(a, price, dasar, zScore, rsi, chg1t, act, newsTxt)
 	local diffPct = dasar > 0 and ((price / dasar - 1) * 100) or 0
 	if a.jenis == "Valas" then
@@ -1410,63 +982,40 @@ function F.extractFeatures(id, hist, endIdx, jam, mem)
 		and (diskonPct >= 4.5 or zScore <= -1.0 or (newsTxt and newsTxt:sub(1, 1) == "-"))
 		and (accel > 0 or chg1t >= -0.45 or rsi10 <= 38 or price > lo3 * 1.001)
 
-	-- Quant Telemetry v5.3 (dari Extended Ring Buffer hingga 180t bila evaluasi live)
-	local qSrc = (endIdx == #hist) and (F.getChartHist(id) or hist) or hist
-	local qs = F.computeQuantStats(qSrc, (endIdx == #hist) and #qSrc or endIdx, vol)
-	local chg5t = (#qSrc > 5 and qSrc[#qSrc - 5] > 0) and ((price / qSrc[#qSrc - 5] - 1) * 100) or chg3t
-	local regime = "RANDOM_CHOP"
-	if isFallingKnife or (qs.volRatio >= 1.55 and chg3t <= -3.0) then regime = "SHOCK_DOWN"
-	elseif qs.volRatio >= 1.55 and chg3t >= 3.0 then regime = "SHOCK_UP"
-	elseif ema3 > ema10 and ema10 > qs.ema20 and (qs.acf1 >= 0.10 or chg5t >= 2.5) then regime = "TRENDING_UP"
-	elseif ema3 < ema10 and ema10 < qs.ema20 and (qs.acf1 >= 0.10 or chg5t <= -2.5) then regime = "TRENDING_DOWN"
-	elseif math.abs(zScore) >= 1.35 or qs.acf1 <= -0.16 then regime = "MEAN_REVERT"
-	end
-
-	-- Proyeksi Matematis Jujur v5.3: Pure OU Mean-Reversion + Regime-Gated Drift (hanya jika ACF > 0.12) + Kalibrasi Bias Hermes!
-	local trendDrift = (qs.acf1 > 0.12) and math.clamp(qs.avgRet5 * math.min(qs.acf1, 0.45), -vol * 0.6, vol * 0.6) or 0
-	local biasCorr = ST.hermesBrain and math.clamp((ST.hermesBrain.bias60sPct or 0) / 100, -0.02, 0.02) * 0.45 or 0
+	-- Proyeksi Matematis +60d (1m), +3m, +5m, +10m (rumus mean-reversion asli PasarData + momentum + berita)
+	local momDrift = math.clamp(((ema3 - ema10) / math.max(1e-6, ema10)) * 0.45, -0.06, 0.06)
+	local newsBounce = (newsTxt and newsTxt:sub(1, 1) == "-") and (vol * 0.6) or (f_news * vol * 0.35)
 	local function projK(k)
 		local ouLog = xLog * ((1 - tarik) ^ k)
-		local pK = dasar * math.exp(ouLog + trendDrift * math.min(k, 4) * 0.55 + biasCorr)
+		local drift = momDrift * math.min(k, 5) * 0.32 + newsBounce * math.min(k, 4) * 0.25
+		local pK = dasar * math.exp(ouLog + drift)
 		return pK, price > 0 and ((pK / price - 1) * 100) or 0
 	end
 	local projP1, fc1m = projK(1)
 	local projP3, fc3m = projK(3)
 	local projP5, fc5m = projK(5)
 	local projP10, fc10m = projK(10)
-	local effVol = math.max(qs.realVol, vol)
-	local range60Low = math.max(0.01, projP1 * math.exp(-effVol * 0.85))
-	local range60High = projP1 * math.exp(effVol * 0.85)
-	local snr5m = math.abs(fc5m) / math.max(0.5, effVol * 100 * math.sqrt(5) * 0.5)
-	local signalQuality = "NOISE_SKIP"
-	if isBottomRebound or math.abs(zScore) >= 1.45 or snr5m >= 0.70 or regime == "TRENDING_UP" or regime == "SHOCK_DOWN" then
-		signalQuality = "KUAT"
-	elseif math.abs(zScore) >= 0.85 or snr5m >= 0.35 or regime == "MEAN_REVERT" or regime == "TRENDING_DOWN" then
-		signalQuality = "SEDANG"
-	end
-	local entryRp = isBottomRebound and price or math.min(price, math.max(qs.s1 * 1.008, lo12 * 1.015, dasar * 0.94))
-	local tpRp = math.max(projP10, qs.r1 * 0.99, price * 1.04, dasar * 1.02)
+	local entryRp = isBottomRebound and price or math.min(price, math.max(lo12 * 1.02, dasar * 0.94))
+	local tpRp = math.max(projP10, price * 1.04, dasar * 1.02)
 
 	local fcTag = "DATAR"
 	if isFallingKnife then fcTag = "PISAU JATUH"
-	elseif isBottomRebound and fc5m >= 1.5 then fcTag = "DASAR->MEROKET"
-	elseif fc5m >= 2.5 or fc10m >= 4.5 then fcTag = "CALON MEROKET"
-	elseif fc5m >= 0.8 then fcTag = "NAIK"
-	elseif fc5m <= -1.8 or (rangePos >= 0.82 and chg1t < -0.6) then fcTag = "RAWAN DROP"
+	elseif isBottomRebound and fc5m >= 2.0 then fcTag = "DASAR->MEROKET"
+	elseif fc5m >= 3.0 or fc10m >= 5.5 then fcTag = "CALON MEROKET"
+	elseif fc5m >= 1.0 then fcTag = "NAIK"
+	elseif fc5m <= -2.0 or (rangePos >= 0.82 and chg1t < -0.6) then fcTag = "RAWAN DROP"
 	end
 
 	return {
 		vec = { f_ou, f_mom, f_rsi, f_pat, f_news, 1.0 },
-		price = price, dasar = dasar, vol = vol, tarik = tarik, zScore = zScore, rsi = rsi10, ema3 = ema3, ema10 = ema10,
+		price = price, dasar = dasar, vol = vol, zScore = zScore, rsi = rsi10, ema3 = ema3, ema10 = ema10,
 		patKey = patKey, hi12 = hi12, lo12 = lo12, lo3 = lo3, rangePos = rangePos,
 		newsText = newsTxt, expectedEdge = expectedEdge, diskonPct = diskonPct,
 		chg12h = (hist[1] and hist[1] > 0) and ((price / hist[1] - 1) * 100) or 0,
-		chg1t = chg1t, chg3t = chg3t, chg5t = chg5t, accel = accel,
+		chg1t = chg1t, chg3t = chg3t, accel = accel,
 		isFallingKnife = isFallingKnife, isBottomRebound = isBottomRebound,
 		forecast1m = fc1m, forecast3m = fc3m, forecast5m = fc5m, forecast10m = fc10m,
 		projPrice1m = projP1, projPrice3m = projP3, projPrice5m = projP5, projPrice10m = projP10,
-		range60Low = range60Low, range60High = range60High, snr5m = snr5m,
-		regime = regime, signalQuality = signalQuality, qs = qs,
 		entryRp = entryRp, tpRp = tpRp, forecastTag = fcTag,
 	}
 end
@@ -1548,7 +1097,6 @@ function F.predictForward(id)
 end
 
 function F.evaluateAll(isNewTick)
-	F.computeMarketBreadth()
 	local dirty = false
 	for _, a in ipairs(ST.ASET_LIST) do
 		local hist = ST.hargaMap[a.id]
@@ -1584,8 +1132,8 @@ function F.evaluateAll(isNewTick)
 			local bottomBonus = ft.isBottomRebound and 16 or (ft.isFallingKnife and -20 or 0)
 			local score = conf + riskBonus + bottomBonus + math.max(0, -ft.zScore * 14) + math.clamp((ft.forecast5m or 0) * 3.5, -10, 22) + math.min(20, ft.expectedEdge * 1.2)
 			ST.analysisById[a.id] = {
-				id = a.id, nama = a.nama, jenis = a.jenis, sifat = a.sifat, dasar = ft.dasar, vol = ft.vol, tarik = ft.tarik,
-				price = curP, chg12h = ft.chg12h, chg1t = ft.chg1t, chg3t = ft.chg3t, chg5t = ft.chg5t, accel = ft.accel,
+				id = a.id, nama = a.nama, jenis = a.jenis, sifat = a.sifat, dasar = ft.dasar, vol = ft.vol,
+				price = curP, chg12h = ft.chg12h, chg1t = ft.chg1t, chg3t = ft.chg3t, accel = ft.accel,
 				hi12 = ft.hi12, lo12 = ft.lo12, lo3 = ft.lo3, rangePos = ft.rangePos,
 				ema3 = ft.ema3, ema10 = ft.ema10,
 				diskonPct = ft.diskonPct, zScore = ft.zScore, rsi = ft.rsi, newsText = ft.newsText,
@@ -1593,8 +1141,6 @@ function F.evaluateAll(isNewTick)
 				isFallingKnife = ft.isFallingKnife, isBottomRebound = ft.isBottomRebound,
 				forecast1m = ft.forecast1m, forecast3m = ft.forecast3m, forecast5m = ft.forecast5m, forecast10m = ft.forecast10m,
 				projPrice1m = ft.projPrice1m, projPrice3m = ft.projPrice3m, projPrice5m = ft.projPrice5m, projPrice10m = ft.projPrice10m,
-				range60Low = ft.range60Low, range60High = ft.range60High, snr5m = ft.snr5m,
-				regime = ft.regime, signalQuality = ft.signalQuality, qs = ft.qs,
 				entryRp = ft.entryRp, tpRp = ft.tpRp, forecastTag = ft.forecastTag,
 				direction = dir, action = act, confidence = conf, winrate = wr,
 				humanReason = F.makeHumanReason(a, curP, ft.dasar, ft.zScore, ft.rsi, ft.chg1t, act, ft.newsText),
@@ -1623,22 +1169,17 @@ function F.gradePending60sSignals()
 			local curP = F.getAssetPrice(id)
 			if curP and curP > 0 and rec.basePrice and rec.basePrice > 0 then
 				local chgPct = (curP / rec.basePrice - 1) * 100
-				local predPct = rec.predPrice and rec.predPrice > 0 and ((rec.predPrice / rec.basePrice - 1) * 100) or 0
-				local actDir = chgPct > 0.15 and "NAIK" or (chgPct < -0.15 and "DROP" or "DATAR")
+				local actDir = chgPct > 0.1 and "NAIK" or (chgPct < -0.1 and "DROP" or "DATAR")
 				local hit = (rec.predDir == actDir)
 					or (rec.predDir == "NAIK" and curP > rec.basePrice)
 					or (rec.predDir == "DROP" and curP < rec.basePrice)
-					or (rec.predDir == "DATAR" and math.abs(chgPct) <= 0.7)
-				local inRange = (rec.rangeLo and rec.rangeHi) and (curP >= rec.rangeLo and curP <= rec.rangeHi) or nil
 				local errPct = rec.predPrice and rec.predPrice > 0 and (math.abs(curP - rec.predPrice) / curP * 100) or 0
 				st60.total = (st60.total or 0) + 1
 				if hit then st60.correct = (st60.correct or 0) + 1 end
 				st60.maePctSum = (st60.maePctSum or 0) + errPct
 				local accPct = (st60.correct / st60.total) * 100
-				F.recordGradeToBrain(id, rec.regime, hit, inRange, rec.predDir, rec.predPrice, curP, predPct, chgPct)
-				F.pushLog(("Cek 60d %s: %s (Rng:%s) | Pred %s %s vs Aktual %s | Akurasi %.0f%%"):format(
-					id, hit and "TEPAT" or "MELESET", inRange == true and "OK" or (inRange == false and "OUT" or "-"),
-					rec.predDir, F.formatRp(rec.predPrice or curP), F.formatRp(curP), accPct
+				F.pushLog(("Cek 60d %s: %s! Pred %s (%s) vs Aktual %s | Akurasi %.0f%%"):format(
+					id, hit and "TEPAT" or "MELESET", rec.predDir, F.formatRp(rec.predPrice or curP), F.formatRp(curP), accPct
 				))
 				graded = true
 			end
@@ -1660,23 +1201,17 @@ function F.clampAiPrice(rawVal, refPrice, maxPct, fallbackPrice)
 	return clamped >= 100 and math.floor(clamped + 0.5) or (math.floor(clamped * 100 + 0.5) / 100)
 end
 
-------------------- 9ROUTER AI CLIENT v5.3 (QUANT TELEMETRY + HERMES MEMORY + HARD CONSISTENCY GATE) -------------------
+------------------- 9ROUTER AI CLIENT (3-COMBO FALLBACK + PREDIKSI Rp +60d/+3m/+5m/+10m) -------------------
 function F.query9Router(assetId)
 	local req = F.getHttpRequest()
 	if not req then return nil, "Executor tidak support request()" end
 	if F.trim(C.apiKey) == "" then return nil, "Isi API Key dulu di tab Pengaturan" end
 	local info = ST.analysisById[assetId]
-	local hist = F.getChartHist(assetId) or ST.hargaMap[assetId] or {}
+	local hist = ST.hargaMap[assetId] or {}
 	if not info then return nil, "Data harga belum siap" end
 
-	-- Format 16 candle terakhir sebagai Harga(%Δ) agar AI tidak salah hitung persentase mentah!
-	local candles = {}
-	local cStart = math.max(2, #hist - 15)
-	for i = cStart, #hist do
-		local pPrev, pCur = hist[i - 1], hist[i]
-		local dPct = (pPrev and pPrev > 0) and ((pCur / pPrev - 1) * 100) or 0
-		candles[#candles + 1] = ("%s(%+.1f%%)"):format(tostring(pCur), dPct)
-	end
+	local tail = {}
+	for i = math.max(1, #hist - 23), #hist do tail[#tail + 1] = tostring(hist[i]) end
 	local acc   = F.getActiveAccount()
 	local owned = (acc and acc.aset and tonumber(acc.aset[assetId])) or 0
 	local modal = (acc and acc.modal and tonumber(acc.modal[assetId])) or 0
@@ -1687,37 +1222,20 @@ function F.query9Router(assetId)
 	local pnlPct = (owned > 0 and modal > 0) and ((curVal / modal - 1) * 100) or 0
 	local dropAvgPct = avgModal > 0 and ((1 - info.price / avgModal) * 100) or 0
 	local vol = math.max(0.005, info.vol or 0.025)
-	local qs = info.qs or {}
-	local effVol = math.max(vol, qs.realVol or vol)
-	local newsList = F.getAllRecentNews(assetId, ST.currentJam, 3)
-	local hermesCtx = F.getHermesPromptContext(assetId, info.regime)
 
-	local sysPrompt = "Kamu Quant Analyst FLOP Roblox + Hermes Long-Learner. Aturan ANTI-HALUSINASI: (1) Analisa rezim & bukti angka DULU sebelum mengeluarkan angka Rupiah; (2) Jangan memaksa arah NAIK/DROP jika pasar RANDOM_CHOP atau sinyal lemah — isi signal_quality=NOISE_SKIP & next_60s_dir=DATAR & action=HOLD; (3) Berita FLOP bersifat reaktif (muncul SETELAH lonjakan/anjlok), bukan jaminan langsung mantul; (4) next_60s_dir WAJIB konsisten dengan price_60s dan prob_up_60s; (5) Jangan BUY saat SHOCK_DOWN / pisau jatuh. Balas HANYA JSON valid tanpa markdown dengan urutan field: {\"regime\":\"TRENDING_UP|TRENDING_DOWN|MEAN_REVERT|SHOCK_DOWN|SHOCK_UP|RANDOM_CHOP\",\"evidence\":\"2 bukti angka nyata\",\"signal_quality\":\"KUAT|SEDANG|NOISE_SKIP\",\"prob_up_60s\":0-100,\"range_60s_low\":number,\"range_60s_high\":number,\"price_60s\":number,\"price_3m\":number,\"price_5m\":number,\"price_10m\":number,\"entry_rp\":number,\"tp_rp\":number,\"next_60s_dir\":\"NAIK|DROP|DATAR\",\"forecast_5m\":\"MEROKET|NAIK|DATAR|DROP\",\"is_bottom\":true|false,\"action\":\"BUY|SELL|HOLD\",\"confidence\":0-100,\"lesson_note\":\"1 pelajaran singkat pola aset/rezim ini untuk memori jangka panjang\",\"reason\":\"alasan singkat max 16 kata bahasa Indonesia\"}"
+	local sysPrompt = "Kamu analis quant FLOP Roblox (mean-reversion AR1 ke harga normal + berita). Berikan prediksi harga Rupiah REALISTIS (anti-halusinasi, dekat baseline matematis) untuk 60 detik (+1m), +3m, +5m, +10m ke depan serta zona Entry & Target Jual (TP). Jangan suruh BUY jika pisau jatuh! Balas HANYA JSON valid tanpa markdown: {\"action\":\"BUY|SELL|HOLD\",\"is_bottom\":true|false,\"next_60s_dir\":\"NAIK|DROP|DATAR\",\"forecast_5m\":\"MEROKET|NAIK|DATAR|DROP\",\"price_60s\":number,\"price_3m\":number,\"price_5m\":number,\"price_10m\":number,\"entry_rp\":number,\"tp_rp\":number,\"confidence\":0-100,\"reason\":\"alasan singkat max 16 kata bahasa Indonesia\"}"
 	local userPrompt = table.concat({
-		("Aset: %s (%s | %s | %s) | VolTeori=%.3f RealVol=%.3f (x%.2f) | Tarik=%.3f | Rezim=%s | ACF1=%+.2f | Streak=%+d"):format(
-			info.id, info.nama, info.jenis, info.sifat, vol, qs.realVol or vol, qs.volRatio or 1, info.tarik or 0.015,
-			info.regime or "RANDOM_CHOP", qs.acf1 or 0, qs.streak or 0
+		("Aset: %s (%s, %s, risiko=%s, vol=%.3f)"):format(info.id, info.nama, info.jenis, info.sifat, vol),
+		("Harga Sekarang: %s | Normal: %s | Low12J: %s | High12J: %s | PosisiDasar: %.0f%%"):format(tostring(info.price), tostring(info.dasar), tostring(info.lo12), tostring(info.hi12), (info.rangePos or 0.5) * 100),
+		("Baseline Matematis Rp: +60d=%s (%+.1f%%) | +3m=%s (%+.1f%%) | +5m=%s (%+.1f%%) | +10m=%s (%+.1f%%)"):format(
+			F.formatRp(info.projPrice1m or info.price), info.forecast1m or 0,
+			F.formatRp(info.projPrice3m or info.price), info.forecast3m or 0,
+			F.formatRp(info.projPrice5m or info.price), info.forecast5m or 0,
+			F.formatRp(info.projPrice10m or info.price), info.forecast10m or 0
 		),
-		("Struktur (%dt): Now=%s | Normal=%s (Diskon %+.1f%%, Z=%+.2f) | S1=%s (+%.1f%%) | R1=%s (+%.1f%%) | 12J=[%s..%s] Pos=%.0f%%"):format(
-			qs.histLen or #hist, tostring(info.price), tostring(info.dasar), info.diskonPct or 0, info.zScore or 0,
-			tostring(qs.s1 or info.lo12), qs.distS1Pct or 0, tostring(qs.r1 or info.hi12), qs.distR1Pct or 0,
-			tostring(info.lo12), tostring(info.hi12), (info.rangePos or 0.5) * 100
-		),
-		("Indikator: EMA3=%.1f EMA10=%.1f EMA20=%.1f | RSI7=%.0f RSI14=%.0f | BB%%B=%.0f%% | 1t=%+.2f%% 3t=%+.2f%% 5t=%+.2f%% Accel=%+.2f"):format(
-			info.ema3 or 0, info.ema10 or 0, qs.ema20 or 0, qs.rsi7 or info.rsi or 50, qs.rsi14 or info.rsi or 50,
-			(qs.bbPos or 0.5) * 100, info.chg1t or 0, info.chg3t or 0, info.chg5t or 0, info.accel or 0
-		),
-		("Referensi OU Murni (batas kewajaran, jangan jiplak buta): Koridor60d=[%s..%s] | OU +60d=%s | +3m=%s | +5m=%s | +10m=%s | SNR5m=%.2f (%s)"):format(
-			F.formatRp(info.range60Low or info.price), F.formatRp(info.range60High or info.price),
-			F.formatRp(info.projPrice1m or info.price), F.formatRp(info.projPrice3m or info.price),
-			F.formatRp(info.projPrice5m or info.price), F.formatRp(info.projPrice10m or info.price),
-			info.snr5m or 0, info.signalQuality or "SEDANG"
-		),
-		("Breadth Pasar 19 Aset: " .. tostring(ST.marketBreadth.summary or "-")),
-		("Berita Reaktif: " .. (#newsList > 0 and table.concat(newsList, " ; ") or "tidak ada")),
-		("Posisi Kita: ModalAvg=%s (TurunDrAvg=%+.1f%%) | Nilai=%s | PnL=%s (%+.1f%%)"):format(F.formatRp(avgModal), dropAvgPct, F.formatRp(curVal), F.formatRp(pnlRp), pnlPct),
-		("16 Candle Terakhir Harga(%%Δ): [%s]"):format(table.concat(candles, ", ")),
-		hermesCtx,
+		("Diskon: %+.1f%% | 1t: %+.2f%% | 3t: %+.2f%% | Accel: %+.2f | RSI: %.0f | Berita: %s"):format(info.diskonPct, info.chg1t, info.chg3t, info.accel or 0, info.rsi, info.newsText or "tidak ada"),
+		("Posisi kita: ModalAvg=%s (TurunDrAvg=%+.1f%%) | Nilai=%s | Untung/Rugi=%s (%+.1f%%)"):format(F.formatRp(avgModal), dropAvgPct, F.formatRp(curVal), F.formatRp(pnlRp), pnlPct),
+		("24 harga terakhir: [%s]"):format(table.concat(tail, ", ")),
 	}, "\n")
 
 	local url = F.trim(C.baseUrl):gsub("/+$", "") .. "/chat/completions"
@@ -1727,7 +1245,7 @@ function F.query9Router(assetId)
 		local mName = F.trim(mRaw)
 		if mName ~= "" then
 			local body = S.HttpService:JSONEncode({
-				model = mName, temperature = 0.12, max_tokens = 380,
+				model = mName, temperature = 0.15, max_tokens = 260,
 				messages = { { role = "system", content = sysPrompt }, { role = "user", content = userPrompt } },
 			})
 			local okReq, res = pcall(req, {
@@ -1746,81 +1264,40 @@ function F.query9Router(assetId)
 					if okP and type(tbl) == "table" then
 						local act = tostring(tbl.action or "HOLD"):upper()
 						if act ~= "BUY" and act ~= "SELL" and act ~= "HOLD" then act = "HOLD" end
-						local aiReg = tostring(tbl.regime or info.regime or "RANDOM_CHOP"):upper()
-						local sigQual = tostring(tbl.signal_quality or info.signalQuality or "SEDANG"):upper()
-						if sigQual ~= "KUAT" and sigQual ~= "SEDANG" and sigQual ~= "NOISE_SKIP" then sigQual = "SEDANG" end
-						local probUp60 = math.clamp(math.floor(tonumber(tbl.prob_up_60s) or 50), 5, 95)
-						local conf = math.clamp(math.floor(tonumber(tbl.confidence) or 50), 0, 100)
+						local fc5 = tostring(tbl.forecast_5m or "DATAR"):upper()
+						if fc5 ~= "MEROKET" and fc5 ~= "NAIK" and fc5 ~= "DATAR" and fc5 ~= "DROP" then fc5 = "DATAR" end
 
-						-- Anti-Halusinasi Clamp berdasarkan volatilitas efektif (max teori & realized)
+						-- Anti-Halusinasi Clamp: jaga semua angka Rp AI dalam koridor volatilitas asli FLOP!
 						local refP = info.price
-						local p60  = F.clampAiPrice(tbl.price_60s, refP, math.clamp(effVol * 2.5, 0.03, 0.16), info.projPrice1m or refP)
-						local p3m  = F.clampAiPrice(tbl.price_3m,  refP, math.clamp(effVol * 4.2, 0.06, 0.26), info.projPrice3m or refP)
-						local p5m  = F.clampAiPrice(tbl.price_5m,  refP, math.clamp(effVol * 5.5, 0.08, 0.36), info.projPrice5m or refP)
-						local p10m = F.clampAiPrice(tbl.price_10m, refP, math.clamp(effVol * 7.5, 0.12, 0.50), info.projPrice10m or refP)
-						local rLo  = F.clampAiPrice(tbl.range_60s_low,  refP, math.clamp(effVol * 2.8, 0.04, 0.18), info.range60Low or (refP * (1 - effVol)))
-						local rHi  = F.clampAiPrice(tbl.range_60s_high, refP, math.clamp(effVol * 2.8, 0.04, 0.18), info.range60High or (refP * (1 + effVol)))
-						if rLo > rHi then rLo, rHi = rHi, rLo end
-						rLo = math.min(rLo, p60)
-						rHi = math.max(rHi, p60)
+						local p60  = F.clampAiPrice(tbl.price_60s, refP, math.clamp(vol * 2.5, 0.03, 0.15), info.projPrice1m or refP)
+						local p3m  = F.clampAiPrice(tbl.price_3m,  refP, math.clamp(vol * 4.2, 0.06, 0.25), info.projPrice3m or refP)
+						local p5m  = F.clampAiPrice(tbl.price_5m,  refP, math.clamp(vol * 5.5, 0.08, 0.35), info.projPrice5m or refP)
+						local p10m = F.clampAiPrice(tbl.price_10m, refP, math.clamp(vol * 7.5, 0.12, 0.50), info.projPrice10m or refP)
 						local entP = F.clampAiPrice(tbl.entry_rp,  refP, 0.30, info.entryRp or refP)
 						local tpP  = F.clampAiPrice(tbl.tp_rp,     refP, 0.60, info.tpRp or p10m)
 
-						-- HARD CONSISTENCY & NOISE GATE (0 kontradiksi antara arah, probabilitas, dan angka Rp!)
 						local pct60 = refP > 0 and ((p60 / refP - 1) * 100) or 0
-						local pct5m = refP > 0 and ((p5m / refP - 1) * 100) or 0
-						local d60 = "DATAR"
-						if sigQual == "NOISE_SKIP" or (probUp60 >= 44 and probUp60 <= 56 and math.abs(pct60) < 0.45) then
-							d60 = "DATAR"
-							conf = math.min(conf, 56)
-							if sigQual == "NOISE_SKIP" and act == "BUY" then act = "HOLD" end
-						elseif probUp60 >= 57 and pct60 > 0.15 then
-							d60 = "NAIK"
-						elseif probUp60 <= 43 and pct60 < -0.15 then
-							d60 = "DROP"
-						elseif math.abs(pct60) >= 0.40 then
-							d60 = pct60 > 0 and "NAIK" or "DROP"
+						local d60 = tostring(tbl.next_60s_dir or ""):upper()
+						if d60 ~= "NAIK" and d60 ~= "DROP" and d60 ~= "DATAR" then
+							d60 = pct60 > 0.2 and "NAIK" or (pct60 < -0.2 and "DROP" or "DATAR")
 						end
 
-						local fc5 = tostring(tbl.forecast_5m or "DATAR"):upper()
-						if fc5 ~= "MEROKET" and fc5 ~= "NAIK" and fc5 ~= "DATAR" and fc5 ~= "DROP" then fc5 = "DATAR" end
-						if (fc5 == "MEROKET" or fc5 == "NAIK") and pct5m < -0.2 then fc5 = "DROP"
-						elseif fc5 == "DROP" and pct5m > 0.3 then fc5 = "NAIK"
-						end
-						-- Hard safety: jangan pernah suruh BUY saat pisau jatuh / SHOCK_DOWN
-						if act == "BUY" and (info.isFallingKnife or aiReg == "SHOCK_DOWN") then
-							act = "HOLD"
-						end
-
-						-- Simpan pelajaran jangka panjang ke Hermes Learner (FlopAI_Brain.json & FlopAI_Memory.md)
-						if type(tbl.lesson_note) == "string" and #F.trim(tbl.lesson_note) >= 14 then
-							F.addHermesLesson(assetId, tbl.lesson_note)
-						end
-
-						-- Simpan ke tracker akurasi 60 detik (cek arah + cek koridor ±1σ!)
-						ST.aiPending60s[assetId] = {
-							jam = ST.currentJam, basePrice = refP, predDir = d60, predPrice = p60,
-							rangeLo = rLo, rangeHi = rHi, regime = aiReg,
-						}
+						-- Simpan ke tracker akurasi 60 detik untuk dinilai otomatis saat tick berikutnya masuk!
+						ST.aiPending60s[assetId] = { jam = ST.currentJam, basePrice = refP, predDir = d60, predPrice = p60 }
 
 						ST.activeModelStr = mName .. (idx > 1 and " (cadangan)" or "")
 						return {
 							action = act,
-							regime = aiReg,
-							signalQuality = sigQual,
-							evidence = tostring(tbl.evidence or ""):sub(1, 120),
-							probUp60 = probUp60,
-							range60Low = rLo, range60High = rHi,
 							isBottom = tbl.is_bottom == true,
 							next60sDir = d60,
 							forecast5m = fc5,
 							price60s = p60, price3m = p3m, price5m = p5m, price10m = p10m,
 							pct60s = pct60,
 							pct3m  = refP > 0 and ((p3m / refP - 1) * 100) or 0,
-							pct5m  = pct5m,
+							pct5m  = refP > 0 and ((p5m / refP - 1) * 100) or 0,
 							pct10m = refP > 0 and ((p10m / refP - 1) * 100) or 0,
 							entryRp = entP, tpRp = tpP,
-							confidence = conf,
+							confidence = math.clamp(math.floor(tonumber(tbl.confidence) or 50), 0, 100),
 							reason = tostring(tbl.reason or "Analisa selesai."):sub(1, 150),
 							model = mName, jam = ST.currentJam,
 						}, nil
@@ -1846,8 +1323,6 @@ function F.buildSignalPackage(assetId)
 	local useAi = aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 3
 	local curP = info.price or 0
 	local p60  = useAi and aiV.price60s or (info.projPrice1m or curP)
-	local rLo  = useAi and aiV.range60Low or (info.range60Low or curP)
-	local rHi  = useAi and aiV.range60High or (info.range60High or curP)
 	local p3m  = useAi and aiV.price3m  or (info.projPrice3m or curP)
 	local p5m  = useAi and aiV.price5m  or (info.projPrice5m or curP)
 	local p10m = useAi and aiV.price10m or (info.projPrice10m or curP)
@@ -1857,32 +1332,26 @@ function F.buildSignalPackage(assetId)
 	local d60  = useAi and aiV.next60sDir or (pct60 > 0.2 and "NAIK" or (pct60 < -0.2 and "DROP" or "DATAR"))
 	local act  = useAi and aiV.action or info.action
 	local conf = useAi and aiV.confidence or info.confidence
-	local reg  = useAi and aiV.regime or (info.regime or "RANDOM_CHOP")
-	local qual = useAi and aiV.signalQuality or (info.signalQuality or "SEDANG")
-	local prob = useAi and aiV.probUp60 or math.clamp(math.floor(50 + pct60 * 10), 20, 80)
 	local entP = useAi and aiV.entryRp or (info.entryRp or curP)
 	local tpP  = useAi and aiV.tpRp or (info.tpRp or p10m)
 	local why  = useAi and aiV.reason or info.humanReason
-	local srcTag = useAi and ("AI 9Router (" .. (aiV.model or "AI") .. ")") or "Quant Telemetry FLOP"
+	local srcTag = useAi and ("AI 9Router (" .. (aiV.model or "AI") .. ")") or "Analisa Cepat FLOP"
 	local hrPct, hrN = F.getAi60sHitRate()
-	local b = ST.hermesBrain
-	local rngPct = (b and (b.rangeTotal or 0) > 0) and ((b.rangeHits / b.rangeTotal) * 100) or nil
-	local hrStr = hrPct and ("Arah %.0f%% (%d)%s"):format(hrPct, hrN, rngPct and (" | Koridor %.0f%%"):format(rngPct) or "") or "Belum dinilai"
+	local hrStr = hrPct and ("%.0f%% (%d sinyal)"):format(hrPct, hrN) or "Belum dinilai"
 	local riskLbl = info.sifat == "liar" and "HIGH RISK" or (info.sifat == "sedang" and "MEDIUM RISK" or "LOW RISK")
 
 	local clipText = table.concat({
-		("SINYAL FLOP v5.3 — %s (%s | %s)"):format(info.id, info.nama, riskLbl),
-		("Aksi: %s (%d%%) | Kualitas: %s | Rezim: %s"):format(act == "BUY" and "BELI/NAIK" or (act == "SELL" and "JUAL/DROP" or "TAHAN"), conf, qual, reg),
-		("Harga Sekarang: %s (Normal: %s) | Pasar: %s"):format(F.formatRp(curP), F.formatRp(info.dasar), tostring(ST.marketBreadth.regime or "-")),
-		("Prediksi 60d: %s -> %s (%+.1f%%) | Koridor: %s - %s | Prob Naik: %d%%"):format(d60, F.formatRp(p60), pct60, F.formatRp(rLo), F.formatRp(rHi), prob),
+		("SINYAL FLOP — %s (%s | %s)"):format(info.id, info.nama, riskLbl),
+		("Aksi: %s (%d%%) | Sumber: %s"):format(act == "BUY" and "BELI/NAIK" or (act == "SELL" and "JUAL/DROP" or "TAHAN"), conf, srcTag),
+		("Harga Sekarang: %s (Normal: %s)"):format(F.formatRp(curP), F.formatRp(info.dasar)),
+		("Prediksi 60 Detik: %s -> %s (%+.1f%%)"):format(d60, F.formatRp(p60), pct60),
 		("Proyeksi Harga: +3m %s | +5m %s (%+.1f%%) | +10m %s (%+.1f%%)"):format(F.formatRp(p3m), F.formatRp(p5m), pct5m, F.formatRp(p10m), pct10),
 		("Zona Beli: %s | Target Jual (TP): %s"):format(F.formatRp(entP), F.formatRp(tpP)),
-		("Akurasi 60d: %s | Sumber: %s | Alasan: %s"):format(hrStr, srcTag, why),
+		("Akurasi 60d: %s | Alasan: %s"):format(hrStr, why),
 	}, "\n")
 
 	return {
 		id = info.id, nama = info.nama, riskLbl = riskLbl, act = act, conf = conf, srcTag = srcTag,
-		regime = reg, qual = qual, prob = prob, rLo = rLo, rHi = rHi,
 		curP = curP, d60 = d60, p60 = p60, pct60 = pct60, p3m = p3m, p5m = p5m, pct5m = pct5m, p10m = p10m, pct10 = pct10,
 		entP = entP, tpP = tpP, why = why, hrStr = hrStr, clipText = clipText,
 	}, nil
@@ -2023,7 +1492,6 @@ function F.executeBuy(id, nominalRp, reasonText, isDca)
 		ST.dcaDoneById[id] = true
 	else
 		ST.entryTickById[id] = ST.currentJam
-		ST.entryRegimeById[id] = (ST.analysisById[id] and ST.analysisById[id].regime) or "UNKNOWN"
 		ST.peakPnlById[id] = 0
 		ST.peakRpById[id] = 0
 		ST.dcaDoneById[id] = false
@@ -2083,10 +1551,7 @@ function F.executeSellUnit(id, qtySell, isAll, reasonText, isAuto)
 	end
 	ST.lastTradeTick[id] = ST.currentJam
 	if isAll then
-		local pnlPctClosed = propModal > 0 and ((untungRp / propModal) * 100) or 0
-		local entryReg = ST.entryRegimeById[id] or (ST.analysisById[id] and ST.analysisById[id].regime) or "UNKNOWN"
-		F.recordTradeLesson(id, untungRp, pnlPctClosed, entryReg, reasonText)
-		ST.peakPnlById[id] = nil; ST.peakRpById[id] = nil; ST.entryTickById[id] = nil; ST.entryRegimeById[id] = nil
+		ST.peakPnlById[id] = nil; ST.peakRpById[id] = nil; ST.entryTickById[id] = nil
 		ST.dcaDoneById[id] = nil; ST.pumpLockById[id] = nil; ST.smartStatusById[id] = nil
 	end
 	local statusTxt = untungRp >= 0 and ("UNTUNG +" .. F.formatRp(untungRp)) or ("RUGI " .. F.formatRp(untungRp))
@@ -2179,28 +1644,13 @@ function F.scoreBuyConviction(qI, aiV)
 		table.insert(notes, qI.sifat == "liar" and "HIGH RISK" or ("yakin %d%%"):format(qI.confidence))
 	end
 	if aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2 then
-		if aiV.signalQuality ~= "NOISE_SKIP" and (aiV.action == "BUY" or aiV.isBottom or aiV.forecast5m == "MEROKET") and aiV.confidence >= 65 then
+		if (aiV.action == "BUY" or aiV.isBottom or aiV.forecast5m == "MEROKET") and aiV.confidence >= 65 then
 			score += 1
 			table.insert(notes, "AI:" .. (aiV.forecast5m or "BUY"))
 		end
 	elseif (qI.direction == "NAIK" and qI.confidence >= 70) or (qI.newsText and qI.newsText:sub(1, 1) == "-") then
 		score += 1
 		table.insert(notes, (qI.newsText and qI.newsText:sub(1, 1) == "-") and "berita anjlok" or "tren naik")
-	end
-	-- Quant Telemetry v5.3 + Hermes Learner Adjustments:
-	local qs = qI.qs or {}
-	if (qs.distS1Pct or 99) <= 2.0 and (qI.regime == "MEAN_REVERT" or qI.isBottomRebound) then
-		score += 1
-		table.insert(notes, "dekat S1")
-	end
-	if ST.marketBreadth.regime == "BEAR_CRASH" and not (qI.isBottomRebound and (qI.diskonPct or 0) >= 10) then
-		score -= 1
-		table.insert(notes, "pasar BEAR")
-	end
-	local trustPen = F.getRegimeTrustPenalty(qI.regime)
-	if trustPen < 0 then
-		score += trustPen
-		table.insert(notes, "Hermes hati2")
 	end
 	score = math.clamp(score, 0, 5)
 	return score, (#notes > 0 and table.concat(notes, ", ") or "sinyal awal")
@@ -2213,16 +1663,15 @@ function F.decideAgenticBuy(qI, aiV)
 		return pct, score, ("Manual %d%% (%d/5: %s)"):format(pct, score, summary)
 	end
 
-	-- Mode Agentic Bebas: langsung pasang porsi besar (50% / 75% / 100% ALL-IN) saat titik terendah / calon meroket valid!
+	-- Mode Agentic Bebas: langsung pasang porsi besar (50% / 75% / 100% ALL-IN) saat titik terendah / calon meroket!
 	local pct = 25
 	local aiFresh = aiV and aiV.jam and (ST.currentJam - aiV.jam) <= 2
-	local aiIsNoise = aiFresh and aiV.signalQuality == "NOISE_SKIP"
-	local ai60Up = aiFresh and (not aiIsNoise) and aiV.next60sDir == "NAIK" and (aiV.pct60s or 0) > 0.2 and (aiV.probUp60 or 50) >= 57
-	local ai60Drop = aiFresh and aiV.next60sDir == "DROP" and ((aiV.pct60s or 0) <= -1.0 or (aiV.probUp60 or 50) <= 38) and aiV.confidence >= 66
-	local aiConfirms = aiFresh and (not aiIsNoise) and (aiV.isBottom or aiV.forecast5m == "MEROKET" or (ai60Up and (aiV.pct5m or 0) >= 2.5) or (aiV.action == "BUY" and aiV.confidence >= 72))
-	local aiWarnsDrop = aiFresh and (ai60Drop or aiV.regime == "SHOCK_DOWN" or aiV.forecast5m == "DROP" or (aiV.action == "SELL" and aiV.confidence >= 68))
+	local ai60Up = aiFresh and aiV.next60sDir == "NAIK" and (aiV.pct60s or 0) > 0.2
+	local ai60Drop = aiFresh and aiV.next60sDir == "DROP" and (aiV.pct60s or 0) <= -1.0 and aiV.confidence >= 68
+	local aiConfirms = aiFresh and (aiV.isBottom or aiV.forecast5m == "MEROKET" or (ai60Up and (aiV.pct5m or 0) >= 2.5) or (aiV.action == "BUY" and aiV.confidence >= 72))
+	local aiWarnsDrop = aiFresh and (ai60Drop or aiV.forecast5m == "DROP" or (aiV.action == "SELL" and aiV.confidence >= 68))
 
-	if score >= 5 or (qI.isBottomRebound and score >= 4 and ((qI.forecast5m or 0) >= 2.5 or aiConfirms)) or (aiConfirms and ai60Up and score >= 4) then
+	if score >= 5 or (qI.isBottomRebound and score >= 4 and ((qI.forecast5m or 0) >= 3.0 or aiConfirms)) or (aiConfirms and ai60Up and score >= 4) then
 		pct = 100
 	elseif score >= 4 or (qI.isBottomRebound and score >= 3 and qI.sifat == "liar") or (aiConfirms and score >= 3) then
 		pct = 75
@@ -2231,12 +1680,9 @@ function F.decideAgenticBuy(qI, aiV)
 	end
 
 	local riskNote = ""
-	if aiWarnsDrop or qI.regime == "SHOCK_DOWN" then
+	if aiWarnsDrop then
 		pct = 0
-		riskNote = ai60Drop and (" [AI 60d DROP -> " .. F.formatRp(aiV.price60s or 0) .. ", tunggu murah]") or " [cegah: SHOCK/DROP]"
-	elseif (aiIsNoise or qI.signalQuality == "NOISE_SKIP") and not qI.isBottomRebound then
-		pct = math.min(pct, 25)
-		riskNote = " [sinyal NOISE: rem 25%]"
+		riskNote = ai60Drop and (" [AI 60d DROP -> " .. F.formatRp(aiV.price60s or 0) .. ", tunggu murah]") or " [AI cegah: rawan DROP]"
 	elseif ST.lossStreak >= 2 and pct > 50 and not aiConfirms then
 		pct = 50
 		riskNote = " [rem risiko]"
@@ -3343,32 +2789,27 @@ function F.refreshDetail()
 	local fwd, fwdConf = F.predictForward(ST.selectedAsset)
 	local tag = info.forecastTag or (fwd == "NAIK" and "NAIK" or (fwd == "DROP" and "DROP" or "DATAR"))
 	local hrPct, hrN = F.getAi60sHitRate()
-	local b = ST.hermesBrain
-	local lCnt = (b and b.lessons) and #b.lessons or 0
-	local hrBadge = hrPct and (" | 60d %.0f%%(%d)"):format(hrPct, hrN) or ""
-	local regTag = (info.regime or "CHOP") .. " • " .. (info.signalQuality or "-")
-	UI.rekomBadge.Text = ("%s (%d%%) [%s]%s • Hermes:%d"):format(tag, fwdConf, regTag, hrBadge, lCnt)
+	local hrBadge = hrPct and (" | Akurasi 60d: %.0f%% (%d)"):format(hrPct, hrN) or ""
+	UI.rekomBadge.Text = ("%s (%d%%)%s"):format(tag, fwdConf, hrBadge)
 	UI.rekomBadge.TextColor3 = (fwd == "NAIK" or info.isBottomRebound) and T.Green or ((fwd == "DROP" or info.isFallingKnife) and T.Red or T.Amber)
-	UI.humanInfoLbl.Text = info.humanReason .. " | Pasar: " .. tostring(ST.marketBreadth.regime or "-")
+	UI.humanInfoLbl.Text = info.humanReason
 
 	local aiV = ST.aiVerdictById[ST.selectedAsset]
 	if aiV and aiV.price60s then
 		local aiLbl = (aiV.action == "BUY" and "BELI" or (aiV.action == "SELL" and "JUAL" or "TAHAN")) .. (aiV.isBottom and " [DASAR]" or "")
-		UI.aiVerdictLbl.Text = ("AI (%s): %s [%s|%s] • 60d %s %s (%+.1f%% | Rng %s-%s | Prob %d%%)\nProyeksi: +3m %s | +5m %s | +10m %s\nEntry: %s | TP: %s — %s"):format(
-			aiV.model or "AI", aiLbl, aiV.signalQuality or "-", aiV.regime or "-", aiV.next60sDir or "-",
-			F.formatRp(aiV.price60s), aiV.pct60s or 0, F.formatRp(aiV.range60Low or aiV.price60s), F.formatRp(aiV.range60High or aiV.price60s), aiV.probUp60 or 50,
+		UI.aiVerdictLbl.Text = ("AI (%s): %s (%d%%) • 60d: %s -> %s (%+.1f%%)\nProyeksi: +3m %s | +5m %s | +10m %s\nEntry: %s | TP: %s — %s"):format(
+			aiV.model or "AI", aiLbl, aiV.confidence, aiV.next60sDir or "-", F.formatRp(aiV.price60s), aiV.pct60s or 0,
 			F.formatRp(aiV.price3m or aiV.price60s), F.formatRp(aiV.price5m or aiV.price60s), F.formatRp(aiV.price10m or aiV.price60s),
 			F.formatRp(aiV.entryRp or info.price), F.formatRp(aiV.tpRp or aiV.price10m or info.price), aiV.reason
 		)
 		UI.aiVerdictLbl.TextColor3 = (aiV.action == "BUY" or aiV.next60sDir == "NAIK") and T.Green or ((aiV.action == "SELL" or aiV.next60sDir == "DROP") and T.Red or T.Cyan)
 	else
 		local d60 = (info.forecast1m or 0) > 0.2 and "NAIK" or ((info.forecast1m or 0) < -0.2 and "DROP" or "DATAR")
-		UI.aiVerdictLbl.Text = ("Quant Telemetry [%s] • 60d: %s %s (Rng %s-%s)\n+3m %s | +5m %s | +10m %s | Entry %s -> TP %s\n%s"):format(
-			info.signalQuality or "SEDANG", d60, F.formatRp(info.projPrice1m or info.price),
-			F.formatRp(info.range60Low or info.price), F.formatRp(info.range60High or info.price),
+		UI.aiVerdictLbl.Text = ("Estimasi Cepat • 60d: %s -> %s (%+.1f%%)\n+3m %s | +5m %s | +10m %s | Entry %s -> TP %s\n%s"):format(
+			d60, F.formatRp(info.projPrice1m or info.price), info.forecast1m or 0,
 			F.formatRp(info.projPrice3m or info.price), F.formatRp(info.projPrice5m or info.price), F.formatRp(info.projPrice10m or info.price),
 			F.formatRp(info.entryRp or info.price), F.formatRp(info.tpRp or info.price),
-			F.trim(C.apiKey) ~= "" and "Klik 'Tanya AI 9Router (+60d Rp)' untuk analisa Hermes AI." or "Isi API Key di Pengaturan untuk analisa Hermes AI."
+			F.trim(C.apiKey) ~= "" and "Klik 'Tanya AI 9Router (+60d Rp)' untuk validasi AI." or "Isi API Key di Pengaturan untuk validasi AI 9Router."
 		)
 		UI.aiVerdictLbl.TextColor3 = T.Cyan
 	end
@@ -3674,7 +3115,7 @@ function F.cleanup()
 	ST.alive = false
 	for _, c in ipairs(ST.conns) do pcall(function() c:Disconnect() end) end
 	ST.conns = {}
-	F.saveMemory(); F.saveHermesBrain(); F.savePaper()
+	F.saveMemory(); F.savePaper()
 	if UI.blur and UI.blur.Parent then UI.blur:Destroy() end
 	if UI.gui and UI.gui.Parent then UI.gui:Destroy() end
 	_G.__FlopAIStandaloneCleanup = nil
@@ -3702,9 +3143,9 @@ function F.bindActions()
 			local sig, err = F.buildSignalPackage(ST.selectedAsset)
 			if not sig then F.notify("Sinyal Discord", tostring(err), 3); return end
 			local col = sig.act == "BUY" and 3066993 or (sig.act == "SELL" and 15158332 or 16766720)
-			local ok, msg = F.sendDiscord(("SINYAL FLOP v5.3 — %s (%s)"):format(sig.id, sig.riskLbl), ("**%s** (%d%%) • Kualitas: **%s** • Rezim: **%s**\nSumber: %s\n%s"):format(sig.act == "BUY" and "BELI / NAIK" or (sig.act == "SELL" and "JUAL / DROP" or "TAHAN"), sig.conf, sig.qual or "-", sig.regime or "-", sig.srcTag, sig.why), col, {
+			local ok, msg = F.sendDiscord(("SINYAL FLOP — %s (%s)"):format(sig.id, sig.riskLbl), ("**%s** (%d%%) • Sumber: %s\n%s"):format(sig.act == "BUY" and "BELI / NAIK" or (sig.act == "SELL" and "JUAL / DROP" or "TAHAN"), sig.conf, sig.srcTag, sig.why), col, {
 				{ name = "Harga Sekarang", value = F.formatRp(sig.curP), inline = true },
-				{ name = "Prediksi 60d (Prob " .. tostring(sig.prob or 50) .. "%)", value = ("%s -> **%s** (%+.1f%%)\nKoridor: %s - %s"):format(sig.d60, F.formatRp(sig.p60), sig.pct60, F.formatRp(sig.rLo or sig.p60), F.formatRp(sig.rHi or sig.p60)), inline = true },
+				{ name = "Prediksi 60 Detik", value = ("%s -> **%s** (%+.1f%%)"):format(sig.d60, F.formatRp(sig.p60), sig.pct60), inline = true },
 				{ name = "Akurasi 60d", value = sig.hrStr, inline = true },
 				{ name = "Tangga Harga (+3m / +5m / +10m)", value = ("%s -> %s (%+.1f%%) -> %s (%+.1f%%)"):format(F.formatRp(sig.p3m), F.formatRp(sig.p5m), sig.pct5m, F.formatRp(sig.p10m), sig.pct10), inline = false },
 				{ name = "Zona Beli (Entry)", value = F.formatRp(sig.entP), inline = true },
@@ -3923,9 +3364,9 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] Quant Telemetry + Hermes Learner v5.3 (Ring 180t + Breadth + Anti-Halusinasi + Brain.json/Memory.md) loaded!")
-F.pushLog("Terminal v5.3 aktif — Quant Telemetry + Hermes Long-Learner (FlopAI_Memory.md) siap...")
-F.notify("FLOP Quant + Hermes v5.3", "Aktif! Quant Telemetry 180t + Hermes Learner (Brain.json & Memory.md) siap.", 4)
+print("[FlopAI] AI Signal Radar v5.2 (+60d/+3m/+5m/+10m Rp + Anti-Halusinasi + Share + Hit-Rate) loaded!")
+F.pushLog("Terminal v5.2 aktif — AI Signal Radar (+60d Rp) + Agentic siap...")
+F.notify("FLOP AI Signal Radar v5.2", "Aktif! Prediksi Rp +60d/+3m/+5m/+10m + Copy/Discord Sinyal siap.", 4)
 
 -- Timer 60d berbasis RunService.Heartbeat (anti-beku, 0 Tween, 0.5d throttle, otomatis putus saat close)
 do
