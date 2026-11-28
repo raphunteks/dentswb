@@ -1,7 +1,11 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (FIXED v2)
+--  FlopTradingAI_Standalone.lua (v3 — SULTAN HUNTER EDITION)
 --  Standalone Glassmorphism FLOP Trading Terminal
---  + Quant OU/SGD Online Learning + 9Router AI (3-Combo Fallback)
+--  + 6 Modul Top Trader (Rank Tracker, 3 Brain Modes, Manual
+--    Rules & Limit Sniper, Dynamic Compounding & Smart DCA,
+--    News Shock Sniper, Risk Guardrails + Paper Trade)
+--  + Auto-TopUp Toggle + Auto-Run on Reconnect (queue_on_teleport)
+--  + Quant OU/SGD Online Learning + 9Router 3-Combo Fallback
 --  + Discord Webhook Reporter ("Trading Notifier")
 --
 --  CATATAN KEAMANAN: Jangan upload file berisi Webhook URL / API Key
@@ -18,34 +22,134 @@ local S = {
 	Lighting          = game:GetService("Lighting"),
 	ReplicatedStorage = game:GetService("ReplicatedStorage"),
 	CoreGui           = game:GetService("CoreGui"),
+	TeleportService   = game:GetService("TeleportService"),
+	GuiService        = game:GetService("GuiService"),
 }
 S.LocalPlayer = S.Players.LocalPlayer or S.Players.PlayerAdded:Wait()
 
 local STORAGE_FOLDER = "AxaHub"
 local CONFIG_FILE    = STORAGE_FOLDER .. "/FlopAI_Config.json"
 local MEMORY_FILE    = STORAGE_FOLDER .. "/FlopAI_Memory.json"
+local PAPER_FILE     = STORAGE_FOLDER .. "/FlopAI_Paper.json"
+local DEFAULT_SCRIPT = STORAGE_FOLDER .. "/FlopAI_Standalone.lua"
 
 local C = {
-	baseUrl        = "https://9router.dentsweb.my.id/v1",
-	apiKey         = "",
-	models         = { "axyz-combos", "hermes-combos", "bemfkgumi-combos" },
-	webhookUrl     = "https://discord.com/api/webhooks/1456139721053966370/Z1Zhp9hh2fDGUB5DRAkb02LkO93-LZp5kjA3Dc_CZdlP6SKm0vvfFrO1VEMLXM7TaR7G",
-	webhookName    = "Trading Notifier",
-	webhookEnabled = true,
-	webhookOnTrade = true,
-	webhookOnAi    = true,
-	webhookOnNews  = true,
-	autoAiOnTick   = false,
-	autoTrade      = false,
-	trailingTp     = true,
-	skipValas      = true,
-	orderRp        = 5000,
-	minConfidence  = 72,
-	takeProfitPct  = 6,
-	stopLossPct    = 4,
-	maxPositions   = 3,
-	glassBlur      = 8,
-	glassAlpha     = 0.14,
+	-- 9Router & Discord
+	baseUrl           = "https://9router.dentsweb.my.id/v1",
+	apiKey            = "",
+	models            = { "axyz-combos", "hermes-combos", "bemfkgumi-combos" },
+	webhookUrl        = "https://discord.com/api/webhooks/1456139721053966370/Z1Zhp9hh2fDGUB5DRAkb02LkO93-LZp5kjA3Dc_CZdlP6SKm0vvfFrO1VEMLXM7TaR7G",
+	webhookName       = "Trading Notifier",
+	webhookEnabled    = true,
+	webhookOnTrade    = true,
+	webhookOnAi       = true,
+	webhookOnNews     = true,
+	webhookOnRank     = true,
+	reportIntervalMin = 15,
+
+	-- Auto-Run on Reconnect (no Anti-AFK)
+	autoRunReconnect  = true,
+	autoRejoinOnError = false,
+	reconnectSource   = DEFAULT_SCRIPT,
+
+	-- Core Engine & Brain Mode: "ai" | "hybrid" | "manual"
+	brainMode         = "hybrid",
+	autoAiOnTick      = false,
+	autoTrade         = false,
+	paperTrade        = false,
+	paperStartRp      = 100000,
+
+	-- Compounding, Sizing & Auto-TopUp
+	useDynamicSizing  = true,
+	orderPct          = 25,
+	orderRp           = 5000,
+	cashReservePct    = 20,
+	maxPositions      = 4,
+	autoTopUp         = false,
+	autoTopUpMinRp    = 5000,
+	autoTopUpAmountRp = 25000,
+
+	-- Manual Entry Rules & Asset Filters
+	minConfidence     = 68,
+	entryMaxZ         = -0.9,
+	entryMaxRsi       = 45,
+	entryMaxChg12h    = 6,
+	entryMinWr        = 45,
+	skipValas         = true,
+	allowKripto       = true,
+	allowSaham        = true,
+	allowGlobal       = true,
+	allowLiar         = true,
+	allowSedang       = true,
+	allowStabil       = true,
+	whitelistStr      = "",
+	blacklistStr      = "USD",
+	limitRules        = {}, -- [assetId] = { buyBelow = 0, sellAbove = 0 }
+
+	-- Exit Rules: Partial TP, Trailing, SL, Max Hold
+	partialTpEnabled  = true,
+	partialTpPct      = 5,
+	partialTpSellPct  = 50,
+	takeProfitPct     = 12,
+	trailingTp        = true,
+	trailActivatePct  = 6,
+	trailDropPct      = 2.0,
+	stopLossPct       = 6,
+	maxHoldTicks      = 24,
+
+	-- Smart DCA & News Shock Sniper & Guardrails
+	dcaEnabled        = true,
+	dcaDropPct        = 5,
+	dcaMaxLayers      = 2,
+	newsSniperEnabled = true,
+	newsCrashPct      = 8,
+	newsPumpPct       = 8,
+	feeShieldEnabled  = true,
+	sessionTargetRp   = 0,
+	maxDrawdownPct    = 15,
+
+	-- Visuals
+	glassBlur         = 8,
+	glassAlpha        = 0.14,
+}
+
+local PRESETS = {
+	santai = {
+		label = "Santai",
+		brainMode = "hybrid", useDynamicSizing = true, orderPct = 15, cashReservePct = 35, maxPositions = 3,
+		minConfidence = 74, entryMaxZ = -1.2, entryMaxRsi = 40, entryMaxChg12h = 0, entryMinWr = 52,
+		partialTpEnabled = true, partialTpPct = 4, partialTpSellPct = 50, takeProfitPct = 8,
+		trailingTp = true, trailActivatePct = 5, trailDropPct = 1.8, stopLossPct = 4, maxHoldTicks = 30,
+		dcaEnabled = false, newsSniperEnabled = true, newsCrashPct = 10, maxDrawdownPct = 8,
+		allowLiar = false, allowSedang = true, allowStabil = true,
+	},
+	seimbang = {
+		label = "Seimbang",
+		brainMode = "hybrid", useDynamicSizing = true, orderPct = 25, cashReservePct = 20, maxPositions = 4,
+		minConfidence = 68, entryMaxZ = -0.9, entryMaxRsi = 45, entryMaxChg12h = 6, entryMinWr = 45,
+		partialTpEnabled = true, partialTpPct = 5, partialTpSellPct = 50, takeProfitPct = 12,
+		trailingTp = true, trailActivatePct = 6, trailDropPct = 2.0, stopLossPct = 6, maxHoldTicks = 24,
+		dcaEnabled = true, dcaDropPct = 5, dcaMaxLayers = 2, newsSniperEnabled = true, newsCrashPct = 8, maxDrawdownPct = 15,
+		allowLiar = true, allowSedang = true, allowStabil = true,
+	},
+	agresif = {
+		label = "Agresif",
+		brainMode = "hybrid", useDynamicSizing = true, orderPct = 35, cashReservePct = 15, maxPositions = 5,
+		minConfidence = 62, entryMaxZ = -0.6, entryMaxRsi = 52, entryMaxChg12h = 12, entryMinWr = 40,
+		partialTpEnabled = true, partialTpPct = 6, partialTpSellPct = 40, takeProfitPct = 18,
+		trailingTp = true, trailActivatePct = 7, trailDropPct = 2.5, stopLossPct = 8, maxHoldTicks = 20,
+		dcaEnabled = true, dcaDropPct = 4.5, dcaMaxLayers = 2, newsSniperEnabled = true, newsCrashPct = 7, maxDrawdownPct = 22,
+		allowLiar = true, allowSedang = true, allowStabil = false,
+	},
+	sultan = {
+		label = "Sultan Sniper",
+		brainMode = "manual", useDynamicSizing = true, orderPct = 45, cashReservePct = 25, maxPositions = 4,
+		minConfidence = 60, entryMaxZ = -1.35, entryMaxRsi = 36, entryMaxChg12h = -4, entryMinWr = 40,
+		partialTpEnabled = true, partialTpPct = 7, partialTpSellPct = 45, takeProfitPct = 25,
+		trailingTp = true, trailActivatePct = 8, trailDropPct = 2.2, stopLossPct = 9, maxHoldTicks = 28,
+		dcaEnabled = true, dcaDropPct = 5.5, dcaMaxLayers = 2, newsSniperEnabled = true, newsCrashPct = 7, maxDrawdownPct = 25,
+		allowLiar = true, allowSedang = true, allowStabil = false,
+	},
 }
 
 local FALLBACK_ASET = {
@@ -96,43 +200,60 @@ local T = {
 	Green    = Color3.fromRGB(46, 218, 128),
 	Red      = Color3.fromRGB(246, 84, 96),
 	Amber    = Color3.fromRGB(252, 194, 68),
+	Purple   = Color3.fromRGB(168, 130, 255),
 	Ink      = Color3.fromRGB(14, 18, 30),
 }
 
 local ST = {
-	alive          = true,
-	conns          = {},
-	PasarData      = nil,
-	BeritaData     = nil,
-	FlopRemote     = nil,
-	PeringkatTrader = nil,
-	ASET_LIST      = FALLBACK_ASET,
-	ASET_BY_ID     = {},
-	rawHargaCache  = nil,
-	hargaMap       = {},
-	currentJam     = 0,
-	lastProcessedJam = -1,
-	beritaList     = {},
-	lastNewsSig    = "",
-	akunData       = nil,
-	remoteBusy     = false,
-	aiBusy         = false,
-	hideBalance    = false,
-	panelVisible   = true,
-	activeModelStr = "Local Quant",
-	selectedAsset  = "GRNG",
-	activeFilter   = "All",
-	activeSort     = "AI",
-	activePage     = "market",
-	orderMode      = "beli",
-	orderNominalRp = 1000,
-	sellAllFlag    = false,
-	lastTradeTick  = {},
-	peakPnlById    = {},
-	activityLogs   = {},
-	analysisById   = {},
-	aiVerdictById  = {},
-	memory         = { version = 1, assets = {} },
+	alive             = true,
+	conns             = {},
+	PasarData         = nil,
+	BeritaData        = nil,
+	FlopRemote        = nil,
+	PeringkatTrader   = nil,
+	ASET_LIST         = FALLBACK_ASET,
+	ASET_BY_ID        = {},
+	rawHargaCache     = nil,
+	hargaMap          = {},
+	currentJam        = 0,
+	lastProcessedJam  = -1,
+	beritaList        = {},
+	lastNewsSig       = "",
+	akunData          = nil,
+	paperAkun         = nil,
+	remoteBusy        = false,
+	aiBusy            = false,
+	hideBalance       = false,
+	panelVisible      = true,
+	activeModelStr    = "Local Quant",
+	selectedAsset     = "GRNG",
+	activeFilter      = "All",
+	activeSort        = "AI",
+	activePage        = "market",
+	orderMode         = "beli",
+	orderNominalRp    = 1000,
+	sellAllFlag       = false,
+	lastTradeTick     = {},
+	peakPnlById       = {},
+	entryTickById     = {},
+	partialSoldById   = {},
+	dcaLayersById     = {},
+	pumpLockById      = {},
+	activityLogs      = {},
+	analysisById      = {},
+	aiVerdictById     = {},
+	memory            = { version = 1, assets = {} },
+
+	-- Sultan Hunter session tracking
+	sessionStartTs    = os.time(),
+	sessionStartNet   = nil,
+	sessionPeakEquity = nil,
+	lastKnownRank     = nil,
+	lastReportTs      = os.time(),
+	sessionWins       = 0,
+	sessionLosses     = 0,
+	reconnectArmed    = false,
+	rejoinTriggered   = false,
 }
 
 for _, a in ipairs(ST.ASET_LIST) do
@@ -140,10 +261,15 @@ for _, a in ipairs(ST.ASET_LIST) do
 end
 
 local UI = {
-	navBtns    = {},
-	pages      = {},
-	filterBtns = {},
-	sortBtns   = {},
+	navBtns      = {},
+	pages        = {},
+	filterBtns   = {},
+	sortBtns     = {},
+	brainBtns    = {},
+	presetBtns   = {},
+	autoToggles  = {},
+	autoInputs   = {},
+	cfgToggles   = {},
 }
 
 local F = {}
@@ -188,7 +314,7 @@ end
 function F.pushLog(msg)
 	local stamp = os.date("%H:%M:%S")
 	table.insert(ST.activityLogs, 1, ("[%s] %s"):format(stamp, tostring(msg)))
-	while #ST.activityLogs > 80 do table.remove(ST.activityLogs) end
+	while #ST.activityLogs > 100 do table.remove(ST.activityLogs) end
 end
 
 function F.getHttpRequest()
@@ -197,6 +323,14 @@ function F.getHttpRequest()
 	if fluxus and fluxus.request then return fluxus.request end
 	if request then return request end
 	if http_request then return http_request end
+	return nil
+end
+
+function F.getQueueOnTeleport()
+	if queue_on_teleport then return queue_on_teleport end
+	if syn and syn.queue_on_teleport then return syn.queue_on_teleport end
+	if fluxus and fluxus.queue_on_teleport then return fluxus.queue_on_teleport end
+	if queueonteleport then return queueonteleport end
 	return nil
 end
 
@@ -241,23 +375,77 @@ function F.loadJson(path)
 	return nil
 end
 
+function F.makeFreshPaper()
+	local startRp = math.max(1000, math.floor(tonumber(C.paperStartRp) or 100000))
+	return {
+		saldo = startRp, masuk = startRp, aset = {}, modal = {}, riwayat = {},
+		wins = 0, losses = 0,
+	}
+end
+
+function F.loadPaper()
+	local sv = F.loadJson(PAPER_FILE)
+	if type(sv) == "table" and type(sv.saldo) == "number" then
+		sv.aset = type(sv.aset) == "table" and sv.aset or {}
+		sv.modal = type(sv.modal) == "table" and sv.modal or {}
+		sv.riwayat = type(sv.riwayat) == "table" and sv.riwayat or {}
+		sv.wins = tonumber(sv.wins) or 0
+		sv.losses = tonumber(sv.losses) or 0
+		ST.paperAkun = sv
+	else
+		ST.paperAkun = F.makeFreshPaper()
+	end
+end
+
+function F.savePaper()
+	if ST.paperAkun then return F.saveJson(PAPER_FILE, ST.paperAkun) end
+	return false
+end
+
 function F.loadConfig()
 	local sv = F.loadJson(CONFIG_FILE)
 	if type(sv) ~= "table" then return end
-	if type(sv.baseUrl) == "string" and sv.baseUrl ~= "" then C.baseUrl = sv.baseUrl end
-	if type(sv.apiKey) == "string" then C.apiKey = sv.apiKey end
+	local strKeys = {
+		"baseUrl", "apiKey", "webhookUrl", "webhookName", "reconnectSource",
+		"brainMode", "whitelistStr", "blacklistStr",
+	}
+	for _, k in ipairs(strKeys) do
+		if type(sv[k]) == "string" then
+			if k == "apiKey" or k == "whitelistStr" or k == "blacklistStr" or sv[k] ~= "" then
+				C[k] = sv[k]
+			end
+		end
+	end
+	if C.brainMode ~= "ai" and C.brainMode ~= "hybrid" and C.brainMode ~= "manual" then C.brainMode = "hybrid" end
 	if type(sv.models) == "table" and #sv.models > 0 then C.models = sv.models end
-	if type(sv.webhookUrl) == "string" and sv.webhookUrl ~= "" then C.webhookUrl = sv.webhookUrl end
-	if type(sv.webhookName) == "string" and sv.webhookName ~= "" then C.webhookName = sv.webhookName end
-	for _, k in ipairs({ "webhookEnabled", "webhookOnTrade", "webhookOnAi", "webhookOnNews", "autoAiOnTick", "autoTrade", "trailingTp", "skipValas" }) do
+	if type(sv.limitRules) == "table" then C.limitRules = sv.limitRules end
+
+	local boolKeys = {
+		"webhookEnabled", "webhookOnTrade", "webhookOnAi", "webhookOnNews", "webhookOnRank",
+		"autoRunReconnect", "autoRejoinOnError", "autoAiOnTick", "autoTrade", "paperTrade",
+		"useDynamicSizing", "autoTopUp", "skipValas", "allowKripto", "allowSaham", "allowGlobal",
+		"allowLiar", "allowSedang", "allowStabil", "partialTpEnabled", "trailingTp",
+		"dcaEnabled", "newsSniperEnabled", "feeShieldEnabled",
+	}
+	for _, k in ipairs(boolKeys) do
 		if type(sv[k]) == "boolean" then C[k] = sv[k] end
 	end
-	if type(sv.orderRp) == "number" then C.orderRp = math.max(1000, math.floor(sv.orderRp)) end
-	if type(sv.minConfidence) == "number" then C.minConfidence = math.clamp(math.floor(sv.minConfidence), 50, 95) end
-	if type(sv.takeProfitPct) == "number" then C.takeProfitPct = math.clamp(sv.takeProfitPct, 1, 100) end
-	if type(sv.stopLossPct) == "number" then C.stopLossPct = math.clamp(sv.stopLossPct, 1, 90) end
-	if type(sv.maxPositions) == "number" then C.maxPositions = math.clamp(math.floor(sv.maxPositions), 1, 10) end
-	if type(sv.glassBlur) == "number" then C.glassBlur = math.clamp(math.floor(sv.glassBlur), 0, 20) end
+
+	local numBounds = {
+		reportIntervalMin = { 0, 120 }, paperStartRp = { 1000, 999999999 },
+		orderPct = { 5, 95 }, orderRp = { 1000, 999999999 }, cashReservePct = { 0, 80 },
+		maxPositions = { 1, 10 }, autoTopUpMinRp = { 1000, 999999999 }, autoTopUpAmountRp = { 1000, 999999999 },
+		minConfidence = { 50, 95 }, entryMaxZ = { -3.5, 1.5 }, entryMaxRsi = { 10, 95 },
+		entryMaxChg12h = { -50, 100 }, entryMinWr = { 0, 90 },
+		partialTpPct = { 1, 100 }, partialTpSellPct = { 10, 90 }, takeProfitPct = { 1, 200 },
+		trailActivatePct = { 1, 100 }, trailDropPct = { 0.5, 25 }, stopLossPct = { 1, 90 },
+		maxHoldTicks = { 0, 200 }, dcaDropPct = { 2, 50 }, dcaMaxLayers = { 1, 4 },
+		newsCrashPct = { 4, 30 }, newsPumpPct = { 4, 30 }, sessionTargetRp = { 0, 999999999999 },
+		maxDrawdownPct = { 0, 80 }, glassBlur = { 0, 20 },
+	}
+	for k, b in pairs(numBounds) do
+		if type(sv[k]) == "number" then C[k] = math.clamp(sv[k], b[1], b[2]) end
+	end
 end
 
 function F.saveConfig() return F.saveJson(CONFIG_FILE, C) end
@@ -289,9 +477,9 @@ end
 function F.formatRelTime(ts)
 	local d = math.max(0, os.time() - (tonumber(ts) or 0))
 	if d < 60 then return "baru aja"
-	elseif d < 3600 then return ("%d mnt lalu"):format(d // 60)
-	elseif d < 86400 then return ("%d jam lalu"):format(d // 3600)
-	else return ("%d hari lalu"):format(d // 86400) end
+	elseif d < 3600 then return ("%d mnt lalu"):format(math.floor(d / 60))
+	elseif d < 86400 then return ("%d jam lalu"):format(math.floor(d / 3600))
+	else return ("%d hari lalu"):format(math.floor(d / 86400)) end
 end
 
 function F.maskOr(txt)
@@ -309,6 +497,74 @@ function F.getFeeRate()
 	return 0.003
 end
 
+function F.getActiveAccount()
+	if C.paperTrade then
+		if not ST.paperAkun then F.loadPaper() end
+		return ST.paperAkun
+	end
+	return ST.akunData
+end
+
+function F.parseIdSet(csv)
+	local set, count = {}, 0
+	if type(csv) ~= "string" then return set, 0 end
+	for tok in string.gmatch(csv, "[^,%s]+") do
+		local up = tok:upper()
+		if up ~= "" then set[up] = true; count += 1 end
+	end
+	return set, count
+end
+
+------------------- AUTO-RUN ON RECONNECT (queue_on_teleport) -------------------
+function F.buildReconnectPayload()
+	local src = F.trim(C.reconnectSource)
+	if src == "" then src = DEFAULT_SCRIPT end
+	if src:sub(1, 4):lower() == "http" then
+		local safe = src:gsub("\\", "\\\\"):gsub('"', '\\"')
+		return ('repeat task.wait(0.5) until game:IsLoaded() and game:GetService("Players").LocalPlayer; task.wait(2); loadstring(game:HttpGet("%s"))()'):format(safe)
+	end
+	local safe = src:gsub("\\", "\\\\"):gsub('"', '\\"')
+	return ('repeat task.wait(0.5) until game:IsLoaded() and game:GetService("Players").LocalPlayer; task.wait(2); if isfile and readfile and isfile("%s") then loadstring(readfile("%s"))() else warn("[FlopAI] File reconnect tidak ditemukan: %s") end'):format(safe, safe, safe)
+end
+
+function F.armAutoReconnect(forceNotify)
+	local qot = F.getQueueOnTeleport()
+	if not qot then
+		if forceNotify then F.notify("Auto-Reconnect", "Executor tidak support queue_on_teleport.", 4) end
+		return false, "No queue_on_teleport"
+	end
+	local ok, err = pcall(qot, F.buildReconnectPayload())
+	if ok then
+		ST.reconnectArmed = true
+		F.pushLog("Auto-Reconnect armed -> " .. (F.trim(C.reconnectSource) ~= "" and F.trim(C.reconnectSource) or DEFAULT_SCRIPT))
+		if forceNotify then F.notify("Auto-Reconnect", "Aktif! Script akan auto-run saat teleport/reconnect.", 4) end
+		return true, "OK"
+	end
+	if forceNotify then F.notify("Auto-Reconnect Gagal", tostring(err), 4) end
+	return false, tostring(err)
+end
+
+function F.setupReconnectHooks()
+	ST.conns[#ST.conns + 1] = S.LocalPlayer.OnTeleport:Connect(function(state)
+		if C.autoRunReconnect and state == Enum.TeleportState.Started and not ST.reconnectArmed then
+			F.armAutoReconnect(false)
+		end
+	end)
+	ST.conns[#ST.conns + 1] = S.GuiService.ErrorMessageChanged:Connect(function()
+		if not ST.alive or not C.autoRejoinOnError or ST.rejoinTriggered then return end
+		local msg = ""
+		pcall(function() msg = S.GuiService:GetErrorMessage() end)
+		if type(msg) == "string" and msg ~= "" then
+			ST.rejoinTriggered = true
+			if C.autoRunReconnect then F.armAutoReconnect(false) end
+			F.pushLog("Disconnect terdeteksi -> mencoba rejoin map...")
+			task.delay(2.5, function()
+				pcall(function() S.TeleportService:Teleport(game.PlaceId, S.LocalPlayer) end)
+			end)
+		end
+	end)
+end
+
 ------------------- DISCORD WEBHOOK REPORTER -------------------
 function F.sendDiscord(title, description, colorDec, fields)
 	if not C.webhookEnabled then return false, "Webhook OFF" end
@@ -317,23 +573,21 @@ function F.sendDiscord(title, description, colorDec, fields)
 	local req = F.getHttpRequest()
 	if not req then return false, "Executor tidak support request()" end
 
+	local modeTag = C.paperTrade and "[PAPER] " or ""
 	local embed = {
-		title = tostring(title),
+		title = modeTag .. tostring(title),
 		description = tostring(description),
 		color = colorDec or 5763719,
 		fields = fields,
-		footer = { text = ("FLOP AI Terminal • Tick #%d • %s"):format(ST.currentJam, S.LocalPlayer.Name) },
+		footer = { text = ("FLOP Sultan Hunter • Tick #%d • %s"):format(ST.currentJam, S.LocalPlayer.Name) },
 		timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 	}
-
 	local payload = S.HttpService:JSONEncode({
 		username = F.trim(C.webhookName) ~= "" and F.trim(C.webhookName) or "Trading Notifier",
 		embeds = { embed },
 	})
-
 	local ok, res = pcall(req, {
-		Url = url,
-		Method = "POST",
+		Url = url, Method = "POST",
 		Headers = { ["Content-Type"] = "application/json" },
 		Body = payload,
 	})
@@ -345,7 +599,7 @@ function F.sendDiscord(title, description, colorDec, fields)
 	return false, tostring(res)
 end
 
-------------------- MARKET READER & KPI -------------------
+------------------- MARKET READER, KPI & LEADERBOARD GAP -------------------
 function F.initGameRefs()
 	pcall(function()
 		local m = S.ReplicatedStorage:FindFirstChild("PasarData")
@@ -457,11 +711,12 @@ function F.getActiveAssets()
 end
 
 function F.computeKPIs()
-	local saldo = (ST.akunData and tonumber(ST.akunData.saldo)) or 0
-	local masuk = (ST.akunData and tonumber(ST.akunData.masuk)) or 0
+	local acc = F.getActiveAccount()
+	local saldo = (acc and tonumber(acc.saldo)) or 0
+	local masuk = (acc and tonumber(acc.masuk)) or 0
 	local curV, prevV, pos = 0, 0, 0
-	if ST.akunData and type(ST.akunData.aset) == "table" then
-		for id, qty in pairs(ST.akunData.aset) do
+	if acc and type(acc.aset) == "table" then
+		for id, qty in pairs(acc.aset) do
 			if type(qty) == "number" and qty > 0 then
 				pos += 1
 				local _, curSell  = F.getBuySellPrice(id)
@@ -474,16 +729,20 @@ function F.computeKPIs()
 	local totalV = saldo + curV
 	local pnl12  = curV - prevV
 	local netP   = totalV - masuk
+	if not C.paperTrade then
+		local attrNet = tonumber(S.LocalPlayer:GetAttribute("FlopUntung"))
+		if attrNet and masuk == 0 and totalV == 0 then netP = attrNet end
+	end
+	if ST.sessionStartNet == nil and acc then ST.sessionStartNet = netP end
+	if ST.sessionPeakEquity == nil and totalV > 0 then ST.sessionPeakEquity = totalV end
+	if ST.sessionPeakEquity and totalV > ST.sessionPeakEquity then ST.sessionPeakEquity = totalV end
 	return {
-		totalVal  = totalV,
-		saldo     = saldo,
-		assetVal  = curV,
-		pnl12h    = pnl12,
-		pnl12hPct = prevV > 0 and (pnl12 / prevV * 100) or 0,
-		netProfit = netP,
-		netPct    = masuk > 0 and (netP / masuk * 100) or 0,
-		posCount  = pos,
-		masuk     = masuk,
+		totalVal  = totalV, saldo = saldo, assetVal = curV,
+		pnl12h    = pnl12, pnl12hPct = prevV > 0 and (pnl12 / prevV * 100) or 0,
+		netProfit = netP, netPct = masuk > 0 and (netP / masuk * 100) or 0,
+		posCount  = pos, masuk = masuk,
+		sessionDelta = ST.sessionStartNet and (netP - ST.sessionStartNet) or 0,
+		drawdownPct  = (ST.sessionPeakEquity and ST.sessionPeakEquity > 0) and math.max(0, (1 - totalV / ST.sessionPeakEquity) * 100) or 0,
 	}
 end
 
@@ -499,6 +758,77 @@ function F.readSultanBoard()
 		end
 	end
 	return list, myRank
+end
+
+function F.computeRankGap(kpi)
+	local board, myRank = F.readSultanBoard()
+	local myNet = kpi.netProfit
+	local r10 = board[math.min(10, #board)]
+	local r1  = board[1]
+	local nextIdx = myRank and (myRank > 1 and (myRank - 1) or 1) or math.min(10, #board)
+	local rNext = board[nextIdx]
+
+	local top10Val = r10 and (tonumber(r10.nilai) or 0) or 0
+	local nextVal  = rNext and (tonumber(rNext.nilai) or 0) or 0
+	local top1Val  = r1 and (tonumber(r1.nilai) or 0) or 0
+
+	local elapsedHrs = math.max(1 / 60, (os.time() - ST.sessionStartTs) / 3600)
+	local rpPerHour  = kpi.sessionDelta / elapsedHrs
+	local function etaStr(gap)
+		if gap <= 0 then return "TERCAPAI!" end
+		if rpPerHour <= 10 then return "Menunggu profit..." end
+		local hrs = gap / rpPerHour
+		if hrs < 1 then return ("~%d mnt"):format(math.max(1, math.floor(hrs * 60))) end
+		if hrs < 48 then return ("~%.1f jam"):format(hrs) end
+		return ("~%.1f hari"):format(hrs / 24)
+	end
+
+	return {
+		board = board, myRank = myRank, myNet = myNet,
+		top10Val = top10Val, top10Gap = math.max(0, top10Val - myNet),
+		nextIdx = nextIdx, nextName = rNext and tostring(rNext.nama or "?") or "-",
+		nextVal = nextVal, nextGap = math.max(0, nextVal - myNet),
+		top1Val = top1Val, top1Name = r1 and tostring(r1.nama or "?") or "-",
+		top1Gap = math.max(0, top1Val - myNet),
+		rpPerHour = rpPerHour,
+		etaNext = etaStr(math.max(0, nextVal - myNet)),
+		etaTop1 = etaStr(math.max(0, top1Val - myNet)),
+	}
+end
+
+function F.checkRankMilestones(kpi)
+	if C.paperTrade then return end
+	local gap = F.computeRankGap(kpi)
+	if gap.myRank and C.webhookOnRank then
+		if ST.lastKnownRank == nil then
+			ST.lastKnownRank = gap.myRank
+		elseif gap.myRank < ST.lastKnownRank then
+			local oldR = ST.lastKnownRank
+			ST.lastKnownRank = gap.myRank
+			local crown = gap.myRank == 1 and "RANK #1 SULTAN TRADER TERCAPAI!" or ("NAIK PERINGKAT SULTAN: #" .. oldR .. " -> #" .. gap.myRank)
+			F.pushLog(crown)
+			F.notify("SULTAN RANK UP!", crown, 6)
+			task.spawn(F.sendDiscord, crown, ("Posisi papan Sultan Trader naik ke **#%d**!"):format(gap.myRank), 16766720, {
+				{ name = "Untung Bersih", value = F.formatRp(kpi.netProfit), inline = true },
+				{ name = "Gap ke #1", value = F.formatRp(gap.top1Gap), inline = true },
+				{ name = "Kecepatan", value = F.formatRp(gap.rpPerHour) .. "/jam", inline = true },
+			})
+		elseif gap.myRank > ST.lastKnownRank then
+			ST.lastKnownRank = gap.myRank
+		end
+	elseif not gap.myRank and ST.lastKnownRank ~= nil then
+		ST.lastKnownRank = nil
+	end
+
+	if C.reportIntervalMin > 0 and (os.time() - ST.lastReportTs) >= (C.reportIntervalMin * 60) then
+		ST.lastReportTs = os.time()
+		task.spawn(F.sendDiscord, "LAPORAN PROFIT BERKALA — SULTAN HUNTER", ("Mode: **%s** | Rank: **%s**"):format(C.brainMode:upper(), gap.myRank and ("#" .. gap.myRank) or "Di luar Top 10"), 3447003, {
+			{ name = "Untung Bersih", value = F.formatRp(kpi.netProfit), inline = true },
+			{ name = "Profit Sesi", value = (kpi.sessionDelta >= 0 and "+" or "") .. F.formatRp(kpi.sessionDelta), inline = true },
+			{ name = "Speed / ETA Next", value = F.formatRp(gap.rpPerHour) .. "/jam (" .. gap.etaNext .. ")", inline = true },
+			{ name = "Gap Top 10 / #1", value = F.formatRp(gap.top10Gap) .. " / " .. F.formatRp(gap.top1Gap), inline = false },
+		})
+	end
 end
 
 ------------------- QUANT + ONLINE LEARNING ENGINE -------------------
@@ -599,10 +929,15 @@ function F.extractFeatures(id, hist, endIdx, jam, mem)
 		if hist[i] < lo12 then lo12 = hist[i] end
 	end
 
+	-- Expected upside % back toward anchor (dasar) + volatility potential
+	local toDasarPct = price > 0 and ((dasar / price - 1) * 100) or 0
+	local expectedEdge = math.max(toDasarPct * 0.55, 0) + (vol * 100 * math.max(0, -zScore) * 0.8)
+
 	return {
 		vec = { f_ou, f_mom, f_rsi, f_pat, f_news, 1.0 },
 		price = price, zScore = zScore, rsi = rsi10, ema3 = ema3, ema10 = ema10,
 		patKey = patKey, patUp = upC, patDn = dnC, hi12 = hi12, lo12 = lo12, newsText = newsTxt,
+		expectedEdge = expectedEdge,
 		chg12h = (hist[1] and hist[1] > 0) and ((price / hist[1] - 1) * 100) or 0,
 		chg1t  = (endIdx > 1 and hist[endIdx - 1] > 0) and ((price / hist[endIdx - 1] - 1) * 100) or 0,
 	}
@@ -687,14 +1022,16 @@ function F.evaluateAll(isNewTick)
 				mem.last = { jam = ST.currentJam, price = curP, vec = ft.vec, pUp = pUp, dir = dir, patKey = ft.patKey }
 			end
 
+			local wr = mem.stats.total > 0 and (mem.stats.correct / mem.stats.total * 100) or 0
+			local sultanScore = conf + math.max(0, -ft.zScore * 14) + math.min(20, ft.expectedEdge * 1.4) + (wr > 50 and (wr - 50) * 0.4 or 0)
 			ST.analysisById[a.id] = {
 				id = a.id, nama = a.nama, jenis = a.jenis, sifat = a.sifat, dasar = a.dasar,
 				price = curP, chg12h = ft.chg12h, chg1t = ft.chg1t, hi12 = ft.hi12, lo12 = ft.lo12,
 				zScore = ft.zScore, rsi = ft.rsi, ema3 = ft.ema3, ema10 = ft.ema10,
 				patKey = ft.patKey, patUp = ft.patUp, patDn = ft.patDn, newsText = ft.newsText,
+				expectedEdge = ft.expectedEdge, sultanScore = sultanScore,
 				pUp = pUp, direction = dir, action = act, confidence = conf,
-				winrate = mem.stats.total > 0 and (mem.stats.correct / mem.stats.total * 100) or 0,
-				totalSamples = mem.stats.total, streak = mem.stats.streak,
+				winrate = wr, totalSamples = mem.stats.total, streak = mem.stats.streak,
 				aiWinrate = mem.aiStats.total > 0 and (mem.aiStats.correct / mem.aiStats.total * 100) or 0,
 				aiSamples = mem.aiStats.total, weights = mem.w,
 			}
@@ -707,29 +1044,30 @@ end
 function F.query9Router(assetId)
 	local req = F.getHttpRequest()
 	if not req then return nil, "Executor tidak support request()" end
-	if F.trim(C.apiKey) == "" then return nil, "API Key belum diisi di tab 9Router & Discord" end
+	if F.trim(C.apiKey) == "" then return nil, "API Key belum diisi di tab Config" end
 	local info = ST.analysisById[assetId]
 	local hist = ST.hargaMap[assetId] or {}
 	if not info then return nil, "Data harga aset belum siap" end
 
 	local tail = {}
 	for i = math.max(1, #hist - 19), #hist do tail[#tail + 1] = tostring(hist[i]) end
-	local owned = (ST.akunData and ST.akunData.aset and ST.akunData.aset[assetId]) or 0
-	local modal = (ST.akunData and ST.akunData.modal and ST.akunData.modal[assetId]) or 0
+	local acc   = F.getActiveAccount()
+	local owned = (acc and acc.aset and acc.aset[assetId]) or 0
+	local modal = (acc and acc.modal and acc.modal[assetId]) or 0
 	local avg   = owned > 0 and (modal / owned) or 0
 	local pnl   = (owned > 0 and avg > 0) and ((info.price / avg - 1) * 100) or 0
 	local meta  = ST.ASET_BY_ID[assetId] or {}
 
-	local sysPrompt = "Kamu adalah Quant Trading AI untuk pasar simulasi FLOP di Roblox (model Ornstein-Uhlenbeck mean-reversion + shock berita/v2, fee ~0.3%/sisi, USD spread 2.5%). WAJIB balas HANYA satu JSON valid tanpa markdown: {\"action\":\"BUY|SELL|HOLD\",\"direction\":\"UP|DOWN|SIDEWAYS\",\"confidence\":0-100,\"target_pct\":number,\"stop_pct\":number,\"reason\":\"alasan singkat max 18 kata bahasa Indonesia\"}"
+	local sysPrompt = "Kamu adalah Quant Trading AI pemburu Top 1 Sultan Trader FLOP di Roblox (model Ornstein-Uhlenbeck mean-reversion + shock berita/v2, fee 0.3%/sisi = 0.6% bolak-balik, USD spread 2.5%). Fokus ke profit bersih maksimal & hindari scalping tipis. WAJIB balas HANYA satu JSON valid tanpa markdown: {\"action\":\"BUY|SELL|HOLD\",\"direction\":\"UP|DOWN|SIDEWAYS\",\"confidence\":0-100,\"target_pct\":number,\"stop_pct\":number,\"reason\":\"alasan singkat max 18 kata bahasa Indonesia\"}"
 	local userPrompt = table.concat({
 		("Aset: %s (%s | %s | risk=%s)"):format(info.id, info.nama, info.jenis, tostring(info.sifat)),
-		("Params: dasar=%s, vol=%.4f, tarik=%.4f, spread=%.3f"):format(tostring(meta.dasar), meta.vol or 0, meta.tarik or 0, meta.spread or 0),
+		("Params: dasar=%s, vol=%.4f, tarik=%.4f, spread=%.3f, estEdge=%.1f%%"):format(tostring(meta.dasar), meta.vol or 0, meta.tarik or 0, meta.spread or 0, info.expectedEdge or 0),
 		("Harga: %s | 1t: %+.2f%% | 12h: %+.2f%% | Hi12=%s Lo12=%s"):format(tostring(info.price), info.chg1t, info.chg12h, tostring(info.hi12), tostring(info.lo12)),
 		("Indikator: OU_Z=%.2f | RSI10=%.1f | EMA3=%.2f vs EMA10=%.2f"):format(info.zScore, info.rsi, info.ema3, info.ema10),
 		("Pola '%s' (U:%d D:%d) | Quant=%s (%d%%, WR=%.1f%%/%d) | AI WR=%.1f%% (%d)"):format(info.patKey, info.patUp, info.patDn, info.direction, info.confidence, info.winrate, info.totalSamples, info.aiWinrate, info.aiSamples),
 		("Bobot belajar: [OU:%.2f Mom:%.2f RSI:%.2f Pat:%.2f News:%.2f]"):format(info.weights[1] or 0, info.weights[2] or 0, info.weights[3] or 0, info.weights[4] or 0, info.weights[5] or 0),
 		("Berita: %s"):format(info.newsText or "tidak ada"),
-		("Posisi kita: qty=%.4f, avg=%.2f, PnL=%+.2f%%, Saldo=%s"):format(owned, avg, pnl, F.formatRp(ST.akunData and ST.akunData.saldo or 0)),
+		("Posisi kita: qty=%.4f, avg=%.2f, PnL=%+.2f%%, Saldo=%s"):format(owned, avg, pnl, F.formatRp(acc and acc.saldo or 0)),
 		("20 tick terakhir: [%s]"):format(table.concat(tail, ", ")),
 	}, "\n")
 
@@ -785,7 +1123,7 @@ function F.query9Router(assetId)
 	return nil, lastErr
 end
 
-------------------- FLOP REMOTE EXECUTION -------------------
+------------------- FLOP REMOTE + PAPER TRADE EXECUTION -------------------
 function F.invokeFlop(action, ...)
 	if not ST.FlopRemote then F.initGameRefs() end
 	if not ST.FlopRemote then return nil, "Remote Flop tidak ditemukan" end
@@ -800,20 +1138,48 @@ function F.invokeFlop(action, ...)
 end
 
 function F.refreshAkun()
+	if C.paperTrade then
+		if not ST.paperAkun then F.loadPaper() end
+		return true
+	end
 	local _, err = F.invokeFlop("akun")
 	if err then F.pushLog("Akun err: " .. tostring(err)); return false end
 	return true
 end
 
-function F.executeBuy(id, nominalRp, sourceTag)
+function F.executeBuy(id, nominalRp, sourceTag, isDca)
 	nominalRp = math.floor(tonumber(nominalRp) or 0)
 	local minO = (ST.PasarData and ST.PasarData.MIN_ORDER) or 1000
 	if nominalRp < minO then return false, "Minimal beli " .. F.formatRp(minO) end
-	local _, err = F.invokeFlop("beli", id, nominalRp)
-	if err then F.pushLog(("BUY %s gagal: %s"):format(id, err)); return false, err end
+
+	if C.paperTrade then
+		local pa = F.getActiveAccount()
+		if pa.saldo < nominalRp then return false, "Saldo Paper tidak cukup" end
+		local buyP = F.getBuySellPrice(id)
+		if not buyP or buyP <= 0 then return false, "Harga belum siap" end
+		local fee = F.getFeeRate()
+		local qty = (nominalRp * (1 - fee)) / buyP
+		pa.saldo -= nominalRp
+		pa.aset[id] = (pa.aset[id] or 0) + qty
+		pa.modal[id] = (pa.modal[id] or 0) + nominalRp
+		table.insert(pa.riwayat, 1, { j = "beli", id = id, rp = nominalRp, q = qty, h = buyP, t = os.time() })
+		while #pa.riwayat > 60 do table.remove(pa.riwayat) end
+		F.savePaper()
+	else
+		local _, err = F.invokeFlop("beli", id, nominalRp)
+		if err then F.pushLog(("BUY %s gagal: %s"):format(id, err)); return false, err end
+	end
+
 	ST.lastTradeTick[id] = ST.currentJam
-	ST.peakPnlById[id] = 0
-	F.pushLog(("BUY %s %s OK"):format(id, F.formatRp(nominalRp)))
+	if not isDca then
+		ST.peakPnlById[id] = 0
+		ST.entryTickById[id] = ST.currentJam
+		ST.partialSoldById[id] = false
+		ST.dcaLayersById[id] = 0
+	else
+		ST.dcaLayersById[id] = (ST.dcaLayersById[id] or 0) + 1
+	end
+	F.pushLog(("%sBUY %s %s (%s)"):format(C.paperTrade and "[PAPER] " or "", id, F.formatRp(nominalRp), sourceTag or "Manual"))
 	if C.webhookOnTrade then
 		local kpi = F.computeKPIs()
 		task.spawn(F.sendDiscord, "BUY EXECUTED: " .. id, ("Order beli **%s** berhasil (%s)."):format(id, sourceTag or "Manual"), 3066993, {
@@ -826,24 +1192,57 @@ function F.executeBuy(id, nominalRp, sourceTag)
 end
 
 function F.executeSellUnit(id, qtySell, isAll, sourceTag)
-	if not ST.akunData then F.refreshAkun() end
-	local owned = (ST.akunData and ST.akunData.aset and ST.akunData.aset[id]) or 0
+	local acc = F.getActiveAccount()
+	if not acc then F.refreshAkun(); acc = F.getActiveAccount() end
+	local owned = (acc and acc.aset and acc.aset[id]) or 0
 	if owned <= 0 then return false, "Tidak punya " .. id end
 	local qty = isAll and owned or math.min(owned, qtySell)
 	local _, sellP = F.getBuySellPrice(id)
-	local estRp = qty * (sellP or 0)
+	if not sellP or sellP <= 0 then return false, "Harga belum siap" end
+	local fee = F.getFeeRate()
+	local grossRp = qty * sellP
 	local minO = (ST.PasarData and ST.PasarData.MIN_ORDER) or 1000
-	if not isAll and estRp < minO then return false, "Nilai jual < " .. F.formatRp(minO) end
-	local _, err = F.invokeFlop("jual", id, qty)
-	if err then F.pushLog(("SELL %s gagal: %s"):format(id, err)); return false, err end
+	if not isAll and grossRp < minO then return false, "Nilai jual < " .. F.formatRp(minO) end
+
+	local modalBefore = (acc.modal and acc.modal[id]) or 0
+	local propModal = owned > 0 and (modalBefore * (qty / owned)) or 0
+	local netTerima = grossRp * (1 - fee)
+	local realizedPnl = netTerima - propModal
+
+	if C.paperTrade then
+		acc.saldo += netTerima
+		local rem = owned - qty
+		if isAll or rem <= 1e-8 then
+			acc.aset[id] = nil
+			acc.modal[id] = nil
+		else
+			acc.aset[id] = rem
+			acc.modal[id] = math.max(0, modalBefore - propModal)
+		end
+		if realizedPnl >= 0 then acc.wins = (acc.wins or 0) + 1 else acc.losses = (acc.losses or 0) + 1 end
+		table.insert(acc.riwayat, 1, { j = "jual", id = id, rp = netTerima, q = qty, h = sellP, t = os.time() })
+		while #acc.riwayat > 60 do table.remove(acc.riwayat) end
+		F.savePaper()
+	else
+		local _, err = F.invokeFlop("jual", id, qty)
+		if err then F.pushLog(("SELL %s gagal: %s"):format(id, err)); return false, err end
+	end
+
+	if realizedPnl >= 0 then ST.sessionWins += 1 else ST.sessionLosses += 1 end
 	ST.lastTradeTick[id] = ST.currentJam
-	if isAll then ST.peakPnlById[id] = nil end
-	F.pushLog(("SELL %s (%s unit) OK"):format(id, F.formatQty(qty)))
+	if isAll then
+		ST.peakPnlById[id] = nil
+		ST.entryTickById[id] = nil
+		ST.partialSoldById[id] = nil
+		ST.dcaLayersById[id] = nil
+		ST.pumpLockById[id] = nil
+	end
+	F.pushLog(("%sSELL %s (%s unit | %s%s) [%s]"):format(C.paperTrade and "[PAPER] " or "", id, F.formatQty(qty), realizedPnl >= 0 and "+" or "", F.formatRp(realizedPnl), sourceTag or "Manual"))
 	if C.webhookOnTrade then
 		local kpi = F.computeKPIs()
-		task.spawn(F.sendDiscord, "SELL EXECUTED: " .. id, ("Order jual **%s** berhasil (%s)."):format(id, sourceTag or "Manual"), 15158332, {
-			{ name = "Est. Terima", value = F.formatRp(estRp), inline = true },
-			{ name = "Unit", value = F.formatQty(qty), inline = true },
+		task.spawn(F.sendDiscord, "SELL EXECUTED: " .. id, ("Order jual **%s** (%s)."):format(id, sourceTag or "Manual"), realizedPnl >= 0 and 3066993 or 15158332, {
+			{ name = "Est. Terima", value = F.formatRp(netTerima), inline = true },
+			{ name = "Realized PnL", value = (realizedPnl >= 0 and "+" or "") .. F.formatRp(realizedPnl), inline = true },
 			{ name = "Untung Bersih", value = F.formatRp(kpi.netProfit), inline = true },
 		})
 	end
@@ -853,6 +1252,18 @@ end
 function F.executeWallet(mode, rp)
 	rp = math.floor(tonumber(rp) or 0)
 	if rp < 1 then return false, "Nominal harus > 0" end
+	if C.paperTrade then
+		local pa = F.getActiveAccount()
+		if mode == "isi" then pa.saldo += rp; pa.masuk += rp
+		else
+			if pa.saldo < rp then return false, "Saldo Paper kurang" end
+			pa.saldo -= rp; pa.masuk = math.max(0, pa.masuk - rp)
+		end
+		table.insert(pa.riwayat, 1, { j = mode, rp = rp, t = os.time() })
+		F.savePaper()
+		F.pushLog(("[PAPER] %s %s OK"):format(mode == "isi" and "TopUp +" or "WD ", F.formatRp(rp)))
+		return true, "OK"
+	end
 	local _, err = F.invokeFlop(mode, rp)
 	if err then F.pushLog((mode == "isi" and "TopUp" or "WD") .. " gagal: " .. err); return false, err end
 	F.pushLog((mode == "isi" and "TopUp +" or "Withdraw ") .. F.formatRp(rp) .. " OK")
@@ -862,65 +1273,266 @@ function F.executeWallet(mode, rp)
 	return true, "OK"
 end
 
-------------------- AUTO-TRADE ENGINE -------------------
-function F.runAutoTrade()
-	if not C.autoTrade then return end
-	if not F.refreshAkun() or not ST.akunData then return end
+------------------- SULTAN HUNTER AUTO-TRADE ENGINE -------------------
+function F.isAssetAllowed(meta)
+	if not meta then return false end
+	if C.skipValas and meta.jenis == "Valas" then return false end
+	if meta.jenis == "Kripto" and not C.allowKripto then return false end
+	if meta.jenis == "Saham"  and not C.allowSaham  then return false end
+	if meta.jenis == "Global" and not C.allowGlobal then return false end
+	if meta.sifat == "liar"   and not C.allowLiar   then return false end
+	if meta.sifat == "sedang" and not C.allowSedang then return false end
+	if meta.sifat == "stabil" and not C.allowStabil then return false end
 
-	for id, qty in pairs(ST.akunData.aset or {}) do
+	local bl = F.parseIdSet(C.blacklistStr)
+	if bl[meta.id] then return false end
+	local wl, wlCount = F.parseIdSet(C.whitelistStr)
+	if wlCount > 0 and not wl[meta.id] then return false end
+	if C.feeShieldEnabled and (meta.spread or 0) > 0.01 then return false end
+	return true
+end
+
+function F.computeOrderRp(kpi, useReserve)
+	local minO = (ST.PasarData and ST.PasarData.MIN_ORDER) or 1000
+	local reserveRp = useReserve and 0 or (kpi.totalVal * (C.cashReservePct / 100))
+	local spendable = math.max(0, math.floor(kpi.saldo - reserveRp))
+	if spendable < minO then return 0 end
+	local target = C.useDynamicSizing and math.floor(spendable * (C.orderPct / 100)) or math.floor(C.orderRp)
+	target = math.max(minO, math.min(spendable, target))
+	return target
+end
+
+function F.tryAutoTopUp(kpi)
+	if not C.autoTopUp or C.paperTrade then return false end
+	if kpi.saldo >= C.autoTopUpMinRp then return false end
+	local wallet = F.getWalletUang()
+	local amt = math.min(math.floor(C.autoTopUpAmountRp), math.floor(wallet))
+	if amt < 1000 then return false end
+	local ok = F.executeWallet("isi", amt)
+	if ok then
+		F.pushLog("Auto-TopUp +" .. F.formatRp(amt) .. " dari Dompet")
+		return true
+	end
+	return false
+end
+
+function F.manageOpenPositions(acc)
+	for id, qty in pairs(acc.aset or {}) do
 		if type(qty) == "number" and qty > 0 then
 			local meta = ST.ASET_BY_ID[id]
 			if not (C.skipValas and meta and meta.jenis == "Valas") then
 				local _, sellP = F.getBuySellPrice(id)
-				local modal = (ST.akunData.modal and ST.akunData.modal[id]) or 0
+				local modal = (acc.modal and acc.modal[id]) or 0
 				local pnlPct = modal > 0 and (((qty * (sellP or 0)) / modal - 1) * 100) or 0
 				ST.peakPnlById[id] = math.max(ST.peakPnlById[id] or pnlPct, pnlPct)
+				if not ST.entryTickById[id] then ST.entryTickById[id] = ST.currentJam end
+				local heldTicks = math.max(0, ST.currentJam - ST.entryTickById[id])
 
+				local rule = C.limitRules[id]
+				local hitLimitSell = rule and (tonumber(rule.sellAbove) or 0) > 0 and sellP and sellP >= tonumber(rule.sellAbove)
+				local hitPartial = C.partialTpEnabled and not ST.partialSoldById[id] and pnlPct >= C.partialTpPct and pnlPct < C.takeProfitPct
+				local trailDrop = (ST.pumpLockById[id] and (ST.currentJam - ST.pumpLockById[id]) <= 3) and math.min(1.0, C.trailDropPct) or C.trailDropPct
 				local hitTP = pnlPct >= C.takeProfitPct
-				local hitTr = C.trailingTp and (ST.peakPnlById[id] >= C.takeProfitPct * 0.7) and (pnlPct <= ST.peakPnlById[id] - 2.0) and pnlPct > 1.0
+				local hitTr = C.trailingTp and (ST.peakPnlById[id] >= C.trailActivatePct) and (pnlPct <= ST.peakPnlById[id] - trailDrop) and pnlPct > 0.9
 				local hitSL = pnlPct <= -C.stopLossPct
-				local qI, aiV = ST.analysisById[id], ST.aiVerdictById[id]
-				local aiSell = aiV and aiV.action == "SELL" and aiV.confidence >= C.minConfidence and qI and qI.direction == "DOWN"
+				local hitMaxHold = C.maxHoldTicks > 0 and heldTicks >= C.maxHoldTicks and pnlPct < 1.2
 
-				if hitTP or hitTr or hitSL or aiSell then
-					local why = hitTP and ("TP " .. string.format("%+.1f%%", pnlPct))
-						or (hitTr and ("TrailingTP " .. string.format("%+.1f%%", pnlPct)))
-						or (hitSL and ("SL " .. string.format("%+.1f%%", pnlPct))) or "AI+Quant SELL"
-					F.pushLog(("Auto-SELL %s (%s)"):format(id, why))
+				local qI, aiV = ST.analysisById[id], ST.aiVerdictById[id]
+				local aiSell = false
+				if C.brainMode == "ai" then
+					aiSell = aiV and aiV.jam == ST.currentJam and aiV.action == "SELL" and aiV.confidence >= C.minConfidence
+				elseif C.brainMode == "hybrid" then
+					aiSell = aiV and aiV.action == "SELL" and aiV.confidence >= C.minConfidence and qI and qI.direction == "DOWN"
+				end
+
+				if hitLimitSell or hitTP or hitTr or hitSL or hitMaxHold or aiSell then
+					local why = hitLimitSell and "Limit Sell Target"
+						or (hitTP and ("TP " .. string.format("%+.1f%%", pnlPct)))
+						or (hitTr and ("TrailTP " .. string.format("%+.1f%%", pnlPct)))
+						or (hitSL and ("SL " .. string.format("%+.1f%%", pnlPct)))
+						or (hitMaxHold and ("MaxHold " .. heldTicks .. "t"))
+						or "AI SELL"
 					F.executeSellUnit(id, qty, true, "Auto: " .. why)
 					task.wait(0.35)
-				end
-			end
-		end
-	end
-
-	local kpi = F.computeKPIs()
-	if kpi.posCount >= C.maxPositions or kpi.saldo < C.orderRp then return end
-
-	local bestId, bestScore = nil, 0
-	for _, a in ipairs(F.getActiveAssets()) do
-		if not (C.skipValas and a.jenis == "Valas") then
-			local owned = (ST.akunData.aset and ST.akunData.aset[a.id]) or 0
-			local cooled = (ST.currentJam - (ST.lastTradeTick[a.id] or -999)) >= 2
-			local qI, aiV = ST.analysisById[a.id], ST.aiVerdictById[a.id]
-			if owned <= 0 and cooled and qI and qI.action == "BUY" then
-				local score, okE = qI.confidence, false
-				if aiV and aiV.jam == ST.currentJam then
-					if aiV.action == "BUY" and aiV.confidence >= C.minConfidence then
-						score = (qI.confidence + aiV.confidence) / 2
-						okE = true
+				elseif hitPartial then
+					local partQty = qty * (C.partialTpSellPct / 100)
+					local okP = F.executeSellUnit(id, partQty, false, ("Partial TP1 %+.1f%%"):format(pnlPct))
+					if okP then ST.partialSoldById[id] = true end
+					task.wait(0.3)
+				elseif C.dcaEnabled and pnlPct <= -C.dcaDropPct and (ST.dcaLayersById[id] or 0) < C.dcaMaxLayers then
+					if qI and qI.zScore <= (C.entryMaxZ - 0.35) and (ST.currentJam - (ST.lastTradeTick[id] or -999)) >= 2 then
+						local kpiNow = F.computeKPIs()
+						local dcaRp = F.computeOrderRp(kpiNow, true)
+						if dcaRp >= 1000 then
+							F.executeBuy(id, math.floor(dcaRp * 0.75), ("Smart DCA L%d"):format((ST.dcaLayersById[id] or 0) + 1), true)
+							task.wait(0.35)
+						end
 					end
-				elseif not C.autoAiOnTick and qI.confidence >= C.minConfidence then
-					okE = true
 				end
-				if okE and score > bestScore then bestScore = score; bestId = a.id end
+			end
+		end
+	end
+end
+
+function F.runAutoTrade()
+	if not C.autoTrade then return end
+	if not F.refreshAkun() then return end
+	local acc = F.getActiveAccount()
+	if not acc then return end
+
+	local kpi0 = F.computeKPIs()
+	if C.sessionTargetRp > 0 and kpi0.sessionDelta >= C.sessionTargetRp then
+		C.autoTrade = false; F.saveConfig()
+		F.pushLog("TARGET UNTUNG SESI TERCAPAI! Auto-Trade berhenti otomatis.")
+		F.notify("TARGET TERCAPAI!", "Profit sesi +" .. F.formatRp(kpi0.sessionDelta), 6)
+		task.spawn(F.sendDiscord, "TARGET UNTUNG SESI TERCAPAI!", "Auto-Trade otomatis berhenti untuk mengamankan profit.", 3066993, {
+			{ name = "Profit Sesi", value = "+" .. F.formatRp(kpi0.sessionDelta), inline = true },
+			{ name = "Untung Bersih", value = F.formatRp(kpi0.netProfit), inline = true },
+		})
+		return
+	end
+	if C.maxDrawdownPct > 0 and kpi0.drawdownPct >= C.maxDrawdownPct then
+		C.autoTrade = false; F.saveConfig()
+		F.pushLog(("DRAWDOWN BRAKE (-%.1f%%)! Auto-Trade dihentikan."):format(kpi0.drawdownPct))
+		F.notify("DRAWDOWN BRAKE", ("Equity turun %.1f%% — Auto-Trade OFF."):format(kpi0.drawdownPct), 6)
+		task.spawn(F.sendDiscord, "DRAWDOWN BRAKE AKTIF", ("Auto-Trade dihentikan otomatis (drawdown %.1f%% >= %.1f%%)."):format(kpi0.drawdownPct, C.maxDrawdownPct), 15158332)
+		return
+	end
+
+	-- Phase 1: Exit, Partial TP, Trailing, DCA
+	F.manageOpenPositions(acc)
+
+	-- Auto-TopUp if enabled and needed
+	local kpi = F.computeKPIs()
+	if F.tryAutoTopUp(kpi) then
+		F.refreshAkun()
+		acc = F.getActiveAccount()
+		kpi = F.computeKPIs()
+	end
+
+	-- Phase 2: Manual Limit Buy Sniper
+	for id, rule in pairs(C.limitRules) do
+		local buyTarget = tonumber(rule and rule.buyBelow) or 0
+		if buyTarget > 0 and kpi.posCount < C.maxPositions then
+			local owned = (acc.aset and acc.aset[id]) or 0
+			local buyP = F.getBuySellPrice(id)
+			if owned <= 0 and buyP and buyP > 0 and buyP <= buyTarget and (ST.currentJam - (ST.lastTradeTick[id] or -999)) >= 2 then
+				local rp = F.computeOrderRp(kpi, true)
+				if rp >= 1000 then
+					if F.executeBuy(id, rp, "Limit Buy <= " .. F.formatRp(buyTarget), false) then
+						kpi = F.computeKPIs()
+						task.wait(0.35)
+					end
+				end
 			end
 		end
 	end
 
-	if bestId then
-		F.pushLog(("Auto-BUY %s (%.0f%%)"):format(bestId, bestScore))
-		F.executeBuy(bestId, C.orderRp, ("Auto %.0f%%"):format(bestScore))
+	if kpi.posCount >= C.maxPositions then return end
+
+	-- Phase 3: Candidate Ranking & Entry (AI / Hybrid / Manual)
+	local cands = {}
+	for _, a in ipairs(F.getActiveAssets()) do
+		if F.isAssetAllowed(a) then
+			local owned = (acc.aset and acc.aset[a.id]) or 0
+			local cooled = (ST.currentJam - (ST.lastTradeTick[a.id] or -999)) >= 2
+			local qI = ST.analysisById[a.id]
+			if owned <= 0 and cooled and qI then
+				local passFee = (not C.feeShieldEnabled) or ((qI.expectedEdge or 0) >= 1.2)
+				if passFee then table.insert(cands, qI) end
+			end
+		end
+	end
+	table.sort(cands, function(a, b) return (a.sultanScore or 0) > (b.sultanScore or 0) end)
+
+	-- Auto-query 9Router on top 1-2 candidates if brain needs AI
+	if (C.brainMode == "ai" or (C.brainMode == "hybrid" and C.autoAiOnTick)) and F.trim(C.apiKey) ~= "" then
+		for i = 1, math.min(2, #cands) do
+			local cid = cands[i].id
+			local existing = ST.aiVerdictById[cid]
+			if not existing or existing.jam ~= ST.currentJam then
+				F.fetchAiSync(cid)
+				task.wait(0.35)
+			end
+		end
+	end
+
+	local openedNow = 0
+	for _, qI in ipairs(cands) do
+		if kpi.posCount >= C.maxPositions or openedNow >= 2 then break end
+		local aiV = ST.aiVerdictById[qI.id]
+		local passManual = (qI.zScore <= C.entryMaxZ)
+			and (qI.rsi <= C.entryMaxRsi)
+			and (qI.chg12h <= C.entryMaxChg12h)
+			and (qI.totalSamples < 5 or qI.winrate >= C.entryMinWr)
+			and (qI.confidence >= C.minConfidence)
+
+		local okEntry, tag = false, ""
+		if C.brainMode == "manual" then
+			okEntry = passManual
+			tag = ("Manual Z=%.2f RSI=%.0f"):format(qI.zScore, qI.rsi)
+		elseif C.brainMode == "ai" then
+			if aiV and aiV.jam == ST.currentJam and aiV.action == "BUY" and aiV.confidence >= C.minConfidence then
+				okEntry = true
+				tag = ("AI %s %d%%"):format(aiV.model or "9R", aiV.confidence)
+			end
+		else -- hybrid
+			if aiV and aiV.jam == ST.currentJam then
+				if aiV.action == "BUY" and aiV.confidence >= C.minConfidence and (qI.zScore <= C.entryMaxZ + 0.5 or qI.action == "BUY") then
+					okEntry = true
+					tag = ("Hybrid AI+Q %d%%"):format(math.floor((aiV.confidence + qI.confidence) / 2))
+				end
+			elseif passManual and qI.action == "BUY" then
+				okEntry = true
+				tag = ("Hybrid Quant %d%%"):format(qI.confidence)
+			end
+		end
+
+		if okEntry then
+			local orderRp = F.computeOrderRp(kpi, false)
+			if orderRp >= 1000 then
+				if F.executeBuy(qI.id, orderRp, tag, false) then
+					openedNow += 1
+					kpi = F.computeKPIs()
+					task.wait(0.35)
+				end
+			else
+				break
+			end
+		end
+	end
+end
+
+function F.handleNewsShock(top)
+	if not top or not top.id then return end
+	local pct = math.abs(tonumber(top.p) or 0)
+	local up = (top.a or 0) > 0
+	local id = tostring(top.id)
+	local alasan = ST.BeritaData and ST.BeritaData.alasan and ST.BeritaData.alasan(top) or ""
+
+	if C.webhookOnNews and pct >= C.newsCrashPct then
+		task.spawn(F.sendDiscord, ("BERITA PASAR: %s %s%.1f%%"):format(id, up and "+" or "-", pct), alasan, up and 3066993 or 15158332)
+	end
+
+	if not C.autoTrade or not C.newsSniperEnabled then return end
+	local acc = F.getActiveAccount()
+	if not acc then return end
+	local owned = (acc.aset and acc.aset[id]) or 0
+
+	if up and pct >= C.newsPumpPct and owned > 0 then
+		ST.pumpLockById[id] = ST.currentJam
+		F.pushLog(("PUMP LOCK %s (+%.1f%%) -> Trailing diperketat 1%%"):format(id, pct))
+	elseif (not up) and pct >= C.newsCrashPct and owned <= 0 then
+		local meta = ST.ASET_BY_ID[id]
+		local qI = ST.analysisById[id]
+		local kpi = F.computeKPIs()
+		if F.isAssetAllowed(meta) and kpi.posCount < C.maxPositions and qI and qI.zScore <= -0.7 then
+			local rp = F.computeOrderRp(kpi, true) -- use cash reserve for crash snipe
+			if rp >= 1000 then
+				F.pushLog(("NEWS CRASH SNIPE %s (-%.1f%%, Z=%.2f)"):format(id, pct, qI.zScore))
+				F.executeBuy(id, rp, ("Crash Sniper -%.1f%%"):format(pct), false)
+			end
+		end
 	end
 end
 
@@ -933,30 +1545,30 @@ local function New(cls, props, children)
 end
 
 local function tw(obj, dur, props)
-	if not obj then return end
-	S.TweenService:Create(obj, TweenInfo.new(dur or 0.18, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), props):Play()
+	S.TweenService:Create(obj, TweenInfo.new(dur, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), props):Play()
 end
 
-local function makeGlassCard(parent, props, children)
-	local base = { BackgroundColor3 = T.Card, BackgroundTransparency = 0.22, BorderSizePixel = 0, Parent = parent }
-	for k, v in pairs(props or {}) do base[k] = v end
-	local f = New("Frame", base)
-	New("UICorner", { CornerRadius = UDim.new(0, 12), Parent = f })
-	local st = New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.72, Parent = f })
+local function makeGlassCard(parent, props)
+	local p = {
+		BackgroundColor3 = T.Card, BackgroundTransparency = 0.24, BorderSizePixel = 0, Parent = parent,
+	}
+	if props then for k, v in pairs(props) do p[k] = v end end
+	local f = New("Frame", p, {
+		New("UICorner", { CornerRadius = UDim.new(0, 12) }),
+		New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.72 }),
+	})
 	New("UIGradient", {
 		Rotation = 135,
-		Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(120, 160, 255)),
-		Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.35), NumberSequenceKeypoint.new(1, 0.85) }),
-		Parent = st,
+		Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(165, 190, 255)),
+		Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.88), NumberSequenceKeypoint.new(1, 0.96) }),
+		Parent = f,
 	})
-	if children then for _, c in ipairs(children) do c.Parent = f end end
 	return f
 end
 
-------------------- UI BUILDER (MODULAR, < 30 LOCALS/FUNC) -------------------
 function F.switchPage(id)
 	ST.activePage = id
-	for k, p in pairs(UI.pages) do p.Visible = (k == id) end
+	for k, pg in pairs(UI.pages) do pg.Visible = (k == id) end
 	for k, b in pairs(UI.navBtns) do
 		local on = (k == id)
 		tw(b, 0.14, { BackgroundColor3 = on and T.Lime or T.Card, BackgroundTransparency = on and 0.05 or 0.30 })
@@ -972,7 +1584,8 @@ function F.updateOrderPreview()
 	UI.btnModeJual.TextColor3        = ST.orderMode == "jual" and Color3.new(1, 1, 1) or T.Text
 	UI.btnExecOrder.BackgroundColor3 = ST.orderMode == "beli" and T.Green or T.Red
 	UI.btnExecOrder.TextColor3       = ST.orderMode == "beli" and T.Ink or Color3.new(1, 1, 1)
-	UI.btnExecOrder.Text = (ST.orderMode == "beli" and "EKSEKUSI BELI " or "EKSEKUSI JUAL ") .. ST.selectedAsset
+	local pTag = C.paperTrade and "[PAPER] " or ""
+	UI.btnExecOrder.Text = pTag .. (ST.orderMode == "beli" and "EKSEKUSI BELI " or "EKSEKUSI JUAL ") .. ST.selectedAsset
 
 	local buyP, sellP = F.getBuySellPrice(ST.selectedAsset)
 	local fee = F.getFeeRate()
@@ -980,13 +1593,43 @@ function F.updateOrderPreview()
 		local qty = (buyP and buyP > 0) and (ST.orderNominalRp * (1 - fee) / buyP) or 0
 		UI.estLbl.Text = ("Est. dapat: %s %s (fee %.1f%%)"):format(F.formatQty(qty), ST.selectedAsset, fee * 100)
 	else
-		local owned = (ST.akunData and ST.akunData.aset and ST.akunData.aset[ST.selectedAsset]) or 0
+		local acc = F.getActiveAccount()
+		local owned = (acc and acc.aset and acc.aset[ST.selectedAsset]) or 0
 		local qtySell = ST.sellAllFlag and owned or ((sellP and sellP > 0) and (ST.orderNominalRp / sellP) or 0)
 		local estRp = qtySell * (sellP or 0) * (1 - fee)
 		UI.estLbl.Text = ("Est. terima: %s (%s %s%s)"):format(F.formatRp(estRp), F.formatQty(qtySell), ST.selectedAsset, ST.sellAllFlag and " ALL" or "")
 	end
 end
 
+function F.syncAutoControls()
+	for key, fn in pairs(UI.autoToggles) do fn() end
+	for key, fn in pairs(UI.cfgToggles) do fn() end
+	for key, tb in pairs(UI.autoInputs) do
+		if C[key] ~= nil then tb.Text = tostring(C[key]) end
+	end
+	for mode, b in pairs(UI.brainBtns) do
+		local on = (C.brainMode == mode)
+		b.BackgroundColor3 = on and T.Cyan or T.CardSoft
+		b.TextColor3 = on and T.Ink or T.Text
+	end
+	if UI.paperBadge then
+		UI.paperBadge.Visible = C.paperTrade
+	end
+end
+
+function F.applyPreset(name)
+	local p = PRESETS[name]
+	if not p then return end
+	for k, v in pairs(p) do
+		if k ~= "label" then C[k] = v end
+	end
+	F.saveConfig()
+	F.syncAutoControls()
+	F.pushLog("Preset diterapkan: " .. p.label)
+	F.notify("Preset Sultan Hunter", "Mode '" .. p.label .. "' aktif!", 3)
+end
+
+------------------- PAGE BUILDERS -------------------
 function F.buildMarketPage(pMarket)
 	local leftCol = New("Frame", { Size = UDim2.new(0.41, -5, 1, 0), BackgroundTransparency = 1, Parent = pMarket })
 	local filterRow = New("Frame", { Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, Parent = leftCol })
@@ -1003,9 +1646,9 @@ function F.buildMarketPage(pMarket)
 
 	local sortRow = New("Frame", { Position = UDim2.fromOffset(0, 26), Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Parent = leftCol })
 	New("TextLabel", { Size = UDim2.fromOffset(42, 20), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "SORT:", Parent = sortRow })
-	for idx, sn in ipairs({ "AI", "12H", "Z", "OWN" }) do
+	for idx, sn in ipairs({ "AI", "EDGE", "Z", "12H", "OWN" }) do
 		local sb = New("TextButton", {
-			Position = UDim2.fromOffset(42 + (idx - 1) * 58, 0), Size = UDim2.fromOffset(54, 19),
+			Position = UDim2.fromOffset(42 + (idx - 1) * 48, 0), Size = UDim2.fromOffset(44, 19),
 			BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.3, BorderSizePixel = 0,
 			Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Text, Text = sn, Parent = sortRow,
 		}, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
@@ -1061,11 +1704,12 @@ function F.buildMarketPage(pMarket)
 	for _, pct in ipairs({ 25, 50, 75, 100 }) do
 		local pb = New("TextButton", { Size = UDim2.new(0.25, -3, 1, 0), BackgroundColor3 = T.Card, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Lime, Text = pct .. "%", Parent = pctH }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
 		pb.MouseButton1Click:Connect(function()
+			local acc = F.getActiveAccount()
 			if ST.orderMode == "beli" then
-				ST.orderNominalRp = math.floor(((ST.akunData and ST.akunData.saldo) or 0) * pct / 100)
+				ST.orderNominalRp = math.floor(((acc and acc.saldo) or 0) * pct / 100)
 				ST.sellAllFlag = false
 			else
-				local owned = (ST.akunData and ST.akunData.aset and ST.akunData.aset[ST.selectedAsset]) or 0
+				local owned = (acc and acc.aset and acc.aset[ST.selectedAsset]) or 0
 				local _, sp = F.getBuySellPrice(ST.selectedAsset)
 				ST.orderNominalRp = math.floor(owned * (sp or 0) * pct / 100)
 				ST.sellAllFlag = (pct == 100)
@@ -1088,6 +1732,47 @@ function F.buildMarketPage(pMarket)
 	UI.btnModeJual.MouseButton1Click:Connect(function() ST.orderMode = "jual"; ST.sellAllFlag = false; F.updateOrderPreview() end)
 end
 
+function F.buildSultanPage(pSul)
+	-- Left: Leaderboard Gap Tracker + Session Velocity
+	local leftCard = makeGlassCard(pSul, { Size = UDim2.new(0.54, -5, 1, 0) })
+	local lPad = New("ScrollingFrame", { Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 1, -16), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = leftCard }, { New("UIListLayout", { Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder }) })
+
+	New("TextLabel", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "SULTAN HUNTER — TARGET TOP 10 -> #1", Parent = lPad })
+	UI.sultanHeroLbl = New("TextLabel", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 56), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Text, Text = "Memuat papan Sultan Trader...", Parent = lPad }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+
+	local function mkBar(order, label, col)
+		local box = New("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Parent = lPad })
+		local lbl = New("TextLabel", { Size = UDim2.new(1, 0, 0, 15), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = label, Parent = box })
+		local bg  = New("Frame", { Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, 0, 0, 10), BackgroundColor3 = T.BgDeep, BorderSizePixel = 0, ClipsDescendants = true, Parent = box }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+		local fl  = New("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = col, BorderSizePixel = 0, Parent = bg }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+		return lbl, fl
+	end
+	UI.gap10Lbl,   UI.gap10Bar   = mkBar(3, "Target Top 10: -", T.Cyan)
+	UI.gapNextLbl, UI.gapNextBar = mkBar(4, "Salip Rank Di Atasmu: -", T.Lime)
+	UI.gap1Lbl,    UI.gap1Bar    = mkBar(5, "Target Sultan #1: -", T.Amber)
+
+	UI.sessionStatLbl = New("TextLabel", { LayoutOrder = 6, Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.4, BorderSizePixel = 0, Font = Enum.Font.GothamSemibold, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Text, Text = "Sesi: -", Parent = lPad }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+
+	local actRow = New("Frame", { LayoutOrder = 7, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Parent = lPad })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), Parent = actRow })
+	UI.btnSendReport  = New("TextButton", { Size = UDim2.new(0.55, -3, 1, 0), BackgroundColor3 = Color3.fromRGB(114, 137, 218), BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = Color3.new(1, 1, 1), Text = "KIRIM LAPORAN DISCORD", Parent = actRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	UI.btnResetSess   = New("TextButton", { Size = UDim2.new(0.45, -3, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = T.Amber, Text = "RESET SESI", Parent = actRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+
+	-- Right: Watchlist Limit Sniper (Manual Price Targets per Aset)
+	local rightCard = makeGlassCard(pSul, { Position = UDim2.new(0.54, 5, 0, 0), Size = UDim2.new(0.46, -5, 1, 0) })
+	New("TextLabel", { Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Cyan, Text = "LIMIT SNIPER (TARGET HARGA MANUAL)", Parent = rightCard })
+
+	local form = New("Frame", { Position = UDim2.fromOffset(10, 28), Size = UDim2.new(1, -20, 0, 68), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.45, BorderSizePixel = 0, Parent = rightCard }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }) })
+	UI.limAssetBox = New("TextBox", { Size = UDim2.new(0.28, -3, 0, 24), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Lime, PlaceholderText = "ID (GRNG)", Text = ST.selectedAsset, ClearTextOnFocus = false, Parent = form }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+	UI.limBuyBox   = New("TextBox", { Position = UDim2.new(0.28, 2, 0, 0), Size = UDim2.new(0.36, -3, 0, 24), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = T.Green, PlaceholderText = "Beli <= Rp", Text = "", ClearTextOnFocus = false, Parent = form }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+	UI.limSellBox  = New("TextBox", { Position = UDim2.new(0.64, 3, 0, 0), Size = UDim2.new(0.36, -3, 0, 24), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = T.Red, PlaceholderText = "Jual >= Rp", Text = "", ClearTextOnFocus = false, Parent = form }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+
+	UI.btnAddLimit = New("TextButton", { Position = UDim2.fromOffset(0, 30), Size = UDim2.new(0.68, -3, 0, 24), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Ink, Text = "+ PASANG / UPDATE LIMIT", Parent = form }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+	UI.btnFillSel  = New("TextButton", { Position = UDim2.new(0.68, 3, 0, 30), Size = UDim2.new(0.32, -3, 0, 24), BackgroundColor3 = T.Card, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Cyan, Text = "ISI ASET AKTIF", Parent = form }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+
+	UI.limitScroll = New("ScrollingFrame", { Position = UDim2.fromOffset(10, 102), Size = UDim2.new(1, -20, 1, -110), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Cyan, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = rightCard }, { New("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }) })
+end
+
 function F.buildPortoPage(pPorto)
 	local portoCard = makeGlassCard(pPorto, { Size = UDim2.new(0.60, -5, 1, 0) })
 	New("TextLabel", { Position = UDim2.fromOffset(12, 8), Size = UDim2.new(0.6, 0, 0, 18), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "ALOKASI PORTOFOLIO", Parent = portoCard })
@@ -1096,24 +1781,28 @@ function F.buildPortoPage(pPorto)
 	UI.holdingsScroll = New("ScrollingFrame", { Position = UDim2.fromOffset(10, 56), Size = UDim2.new(1, -20, 1, -64), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Lime, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = portoCard }, { New("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }) })
 
 	local walletCard = makeGlassCard(pPorto, { Position = UDim2.new(0.60, 5, 0, 0), Size = UDim2.new(0.40, -5, 1, 0) })
-	local wPad = New("Frame", { Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -24, 1, -20), BackgroundTransparency = 1, Parent = walletCard }, { New("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }) })
+	local wPad = New("Frame", { Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -24, 1, -20), BackgroundTransparency = 1, Parent = walletCard }, { New("UIListLayout", { Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder }) })
 	New("TextLabel", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "WALLET (TOP UP / WD)", Parent = wPad })
-	UI.walletBalanceLbl = New("TextLabel", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 38), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 11, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "Dompet: Rp0\nSaldo FLOP: Rp0", Parent = wPad })
-	UI.walletBox = New("TextBox", { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = T.Text, PlaceholderText = "Masukkan nominal Rp...", Text = "", ClearTextOnFocus = false, Parent = wPad }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingLeft = UDim.new(0, 10) }) })
+	UI.walletBalanceLbl = New("TextLabel", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 48), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "Dompet: Rp0\nSaldo FLOP: Rp0", Parent = wPad })
+	UI.walletBox = New("TextBox", { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = T.Text, PlaceholderText = "Masukkan nominal Rp...", Text = "", ClearTextOnFocus = false, Parent = wPad }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingLeft = UDim.new(0, 10) }) })
 
-	local wPct = New("Frame", { LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Parent = wPad })
+	local wPct = New("Frame", { LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, Parent = wPad })
 	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), Parent = wPct })
 	for _, pct in ipairs({ 25, 50, 75, 100 }) do
 		local wb = New("TextButton", { Size = UDim2.new(0.25, -3, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = T.Cyan, Text = pct .. "%", Parent = wPct }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
 		wb.MouseButton1Click:Connect(function()
 			local base = F.getWalletUang()
-			if base <= 0 then base = (ST.akunData and ST.akunData.saldo) or 0 end
+			if base <= 0 then
+				local acc = F.getActiveAccount()
+				base = (acc and acc.saldo) or 0
+			end
 			UI.walletBox.Text = tostring(math.floor(base * pct / 100))
 		end)
 	end
 
-	UI.btnTopUp    = New("TextButton", { LayoutOrder = 5, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 11, TextColor3 = T.Ink, Text = "TOP UP KE SALDO FLOP", Parent = wPad }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }) })
-	UI.btnWithdraw = New("TextButton", { LayoutOrder = 6, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 11, TextColor3 = T.Text, Text = "WITHDRAW KE DOMPET", Parent = wPad }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIStroke", { Thickness = 1, Color = T.Cyan, Transparency = 0.5 }) })
+	UI.btnTopUp      = New("TextButton", { LayoutOrder = 5, Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 11, TextColor3 = T.Ink, Text = "TOP UP KE SALDO FLOP", Parent = wPad }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }) })
+	UI.btnWithdraw   = New("TextButton", { LayoutOrder = 6, Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 11, TextColor3 = T.Text, Text = "WITHDRAW KE DOMPET", Parent = wPad }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIStroke", { Thickness = 1, Color = T.Cyan, Transparency = 0.5 }) })
+	UI.btnResetPaper = New("TextButton", { LayoutOrder = 7, Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = T.Amber, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Ink, Text = "RESET MODAL PAPER TRADE", Parent = wPad }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }) })
 end
 
 function F.buildRiwayatPage(pRiw)
@@ -1131,76 +1820,190 @@ function F.buildRiwayatPage(pRiw)
 end
 
 function F.buildAutoPage(pAuto)
-	local ctrl = makeGlassCard(pAuto, { Size = UDim2.new(0.50, -5, 1, 0) })
-	local sc = New("ScrollingFrame", { Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 1, -16), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = ctrl }, { New("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }) })
+	local ctrl = makeGlassCard(pAuto, { Size = UDim2.new(0.54, -5, 1, 0) })
+	local sc = New("ScrollingFrame", { Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 1, -16), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Lime, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = ctrl }, { New("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }) })
 
-	local function addToggle(order, label, key)
-		local row = New("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Parent = sc })
-		New("TextLabel", { Size = UDim2.new(1, -76, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = label, Parent = row })
-		local btn = New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(68, 22), BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+	local ord = 0
+	local function addHead(txt, col)
+		ord += 1
+		New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = col or T.Lime, Text = txt, Parent = sc })
+	end
+	local function addToggle(label, key, onChange)
+		ord += 1
+		local row = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Parent = sc })
+		New("TextLabel", { Size = UDim2.new(1, -66, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = label, Parent = row })
+		local btn = New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(58, 20), BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 		local function paint()
-			btn.BackgroundColor3 = C[key] and T.Lime or T.CardSoft
+			btn.BackgroundColor3 = C[key] and (key == "paperTrade" and T.Amber or T.Lime) or T.CardSoft
 			btn.TextColor3 = C[key] and T.Ink or T.Muted
 			btn.Text = C[key] and "ON" or "OFF"
 		end
 		paint()
+		UI.autoToggles[key] = paint
 		btn.MouseButton1Click:Connect(function()
 			C[key] = not C[key]
 			paint()
 			F.saveConfig()
 			F.pushLog(label .. ": " .. (C[key] and "ON" or "OFF"))
+			if onChange then onChange(C[key]) end
 		end)
 	end
-
-	local function addNum(order, label, key, lo, hi)
-		local row = New("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Parent = sc })
-		New("TextLabel", { Size = UDim2.new(0.58, 0, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = label, Parent = row })
-		local tb = New("TextBox", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0.40, 0, 0, 22), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = T.Cyan, Text = tostring(C[key]), ClearTextOnFocus = false, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+	local function addNum(label, key, lo, hi)
+		ord += 1
+		local row = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Parent = sc })
+		New("TextLabel", { Size = UDim2.new(0.62, 0, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = label, Parent = row })
+		local tb = New("TextBox", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0.36, 0, 0, 20), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = T.Cyan, Text = tostring(C[key]), ClearTextOnFocus = false, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+		UI.autoInputs[key] = tb
 		tb.FocusLost:Connect(function()
 			local n = tonumber(tb.Text)
-			if n then C[key] = math.clamp(n, lo, hi); tb.Text = tostring(C[key]); F.saveConfig() end
+			if n then C[key] = math.clamp(n, lo, hi); tb.Text = tostring(C[key]); F.saveConfig() else tb.Text = tostring(C[key]) end
 		end)
 	end
+	local function addStr(label, key, ph)
+		ord += 1
+		local row = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Parent = sc })
+		New("TextLabel", { Size = UDim2.new(0.46, 0, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = label, Parent = row })
+		local tb = New("TextBox", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0.52, 0, 0, 20), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = T.Lime, PlaceholderText = ph, Text = tostring(C[key] or ""), ClearTextOnFocus = false, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+		UI.autoInputs[key] = tb
+		tb.FocusLost:Connect(function() C[key] = F.trim(tb.Text):upper(); tb.Text = C[key]; F.saveConfig() end)
+	end
 
-	addToggle(1, "Auto-AI 9Router tiap Tick (60s)", "autoAiOnTick")
-	addToggle(2, "Auto-Trade (Guardrail TP/SL)", "autoTrade")
-	addToggle(3, "Trailing Take Profit (-2% peak)", "trailingTp")
-	addToggle(4, "Skip Valas USD (Spread 2.5%)", "skipValas")
-	addNum(5, "Nominal Order Auto (Rp)", "orderRp", 1000, 999999999)
-	addNum(6, "Min Confidence (%)", "minConfidence", 50, 95)
-	addNum(7, "Take Profit (%)", "takeProfitPct", 1, 100)
-	addNum(8, "Stop Loss (%)", "stopLossPct", 1, 90)
-	addNum(9, "Max Posisi Terbuka", "maxPositions", 1, 10)
+	addHead("1. KONTROL UTAMA & PAPER TRADE", T.Lime)
+	addToggle("Auto-Trade Engine (Aktifkan Bot)", "autoTrade")
+	addToggle("Paper Trade / Dry Run (Simulasi Aman)", "paperTrade", function(on)
+		ST.sessionStartNet = nil; ST.sessionPeakEquity = nil
+		if on then F.loadPaper() else task.spawn(F.refreshAkun) end
+		F.syncAutoControls()
+		F.refreshAllUI()
+	end)
+	addToggle("Auto-AI 9Router tiap Tick (60s)", "autoAiOnTick")
+	addNum("Modal Awal Paper Trade (Rp)", "paperStartRp", 1000, 999999999)
 
-	local lCard = makeGlassCard(pAuto, { Position = UDim2.new(0.50, 5, 0, 0), Size = UDim2.new(0.50, -5, 1, 0) })
-	UI.learnSummaryLbl = New("TextLabel", { Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 0, 74), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Text, Text = "Online Learning...", Parent = lCard })
-	UI.logBox = New("TextLabel", { Position = UDim2.fromOffset(10, 86), Size = UDim2.new(1, -20, 1, -96), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.18, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = Color3.fromRGB(190, 220, 255), Text = "Terminal siap...", Parent = lCard }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+	addHead("2. COMPOUNDING, MODAL & AUTO-TOPUP", T.Cyan)
+	addToggle("Dynamic Compounding (% dari Saldo)", "useDynamicSizing")
+	addNum("Alokasi Order (% Saldo)", "orderPct", 5, 95)
+	addNum("Nominal Fixed Order (jika OFF)", "orderRp", 1000, 999999999)
+	addNum("Cash Reserve Cadangan Crash (%)", "cashReservePct", 0, 80)
+	addNum("Max Posisi Terbuka", "maxPositions", 1, 10)
+	addToggle("Auto-TopUp dari Dompet Uang", "autoTopUp")
+	addNum("Auto-TopUp jika Saldo < (Rp)", "autoTopUpMinRp", 1000, 999999999)
+	addNum("Nominal Auto-TopUp (Rp)", "autoTopUpAmountRp", 1000, 999999999)
+
+	addHead("3. TARGET ANALISA MANUAL (ENTRY)", T.Amber)
+	addNum("Min Confidence AI/Quant (%)", "minConfidence", 50, 95)
+	addNum("Max OU Z-Score Entry (cth -1.2)", "entryMaxZ", -3.5, 1.5)
+	addNum("Max RSI-10 Entry (cth 40)", "entryMaxRsi", 10, 95)
+	addNum("Max Change 12J Entry (%)", "entryMaxChg12h", -50, 100)
+	addNum("Min Winrate Quant (%)", "entryMinWr", 0, 90)
+	addToggle("Skip Valas USD (Spread 2.5%)", "skipValas")
+	addToggle("Izinkan Kripto", "allowKripto")
+	addToggle("Izinkan Saham", "allowSaham")
+	addToggle("Izinkan Global", "allowGlobal")
+	addToggle("Sifat: Liar (High Vol)", "allowLiar")
+	addToggle("Sifat: Sedang", "allowSedang")
+	addToggle("Sifat: Stabil", "allowStabil")
+	addStr("Whitelist ID", "whitelistStr", "Kosong = Semua")
+	addStr("Blacklist ID", "blacklistStr", "cth: USD,RCH")
+
+	addHead("4. EXIT, PARTIAL TP, TRAILING & DCA", T.Green)
+	addToggle("Partial Take Profit (TP1)", "partialTpEnabled")
+	addNum("TP1 Trigger (%)", "partialTpPct", 1, 100)
+	addNum("TP1 Jual Sebagian (%)", "partialTpSellPct", 10, 90)
+	addNum("Take Profit Full (%)", "takeProfitPct", 1, 200)
+	addToggle("Trailing Stop (Ikuti Puncak)", "trailingTp")
+	addNum("Trailing Aktivasi (%)", "trailActivatePct", 1, 100)
+	addNum("Trailing Drop dari Peak (%)", "trailDropPct", 0.5, 25)
+	addNum("Stop Loss (%)", "stopLossPct", 1, 90)
+	addNum("Max Hold Tick (0=Off)", "maxHoldTicks", 0, 200)
+	addToggle("Smart DCA (Average Down)", "dcaEnabled")
+	addNum("DCA Trigger Drop (%)", "dcaDropPct", 2, 50)
+	addNum("DCA Max Layer", "dcaMaxLayers", 1, 4)
+
+	addHead("5. NEWS SNIPER & PROTEKSI MODAL", T.Purple)
+	addToggle("News Shock Sniper (Crash/Pump)", "newsSniperEnabled")
+	addNum("Trigger Berita Crash (%)", "newsCrashPct", 4, 30)
+	addNum("Trigger Pump Lock (%)", "newsPumpPct", 4, 30)
+	addToggle("Fee & Spread Shield (>1% Edge)", "feeShieldEnabled")
+	addNum("Target Untung Sesi (Rp, 0=Off)", "sessionTargetRp", 0, 999999999999)
+	addNum("Max Drawdown Brake (%, 0=Off)", "maxDrawdownPct", 0, 80)
+
+	-- Right column: Brain Mode + 4 Presets + Learning + Log
+	local rCard = makeGlassCard(pAuto, { Position = UDim2.new(0.54, 5, 0, 0), Size = UDim2.new(0.46, -5, 1, 0) })
+	New("TextLabel", { Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Cyan, Text = "OTAK AUTO-TRADE (PILIH 1 MODE)", Parent = rCard })
+	local brainRow = New("Frame", { Position = UDim2.fromOffset(10, 22), Size = UDim2.new(1, -20, 0, 24), BackgroundTransparency = 1, Parent = rCard })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), Parent = brainRow })
+	for _, m in ipairs({ { id = "ai", lbl = "AI FULL" }, { id = "hybrid", lbl = "HYBRID" }, { id = "manual", lbl = "MANUAL RULE" } }) do
+		local b = New("TextButton", { Size = UDim2.new(1 / 3, -3, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Text, Text = m.lbl, Parent = brainRow }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+		b.MouseButton1Click:Connect(function()
+			C.brainMode = m.id; F.saveConfig(); F.syncAutoControls()
+			F.pushLog("Brain Mode -> " .. m.lbl)
+		end)
+		UI.brainBtns[m.id] = b
+	end
+
+	New("TextLabel", { Position = UDim2.fromOffset(10, 50), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Amber, Text = "PRESET 1-KLIK (KEJAR TOP TRADER)", Parent = rCard })
+	local preRow = New("Frame", { Position = UDim2.fromOffset(10, 66), Size = UDim2.new(1, -20, 0, 24), BackgroundTransparency = 1, Parent = rCard })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), Parent = preRow })
+	for _, pk in ipairs({ "santai", "seimbang", "agresif", "sultan" }) do
+		local pb = New("TextButton", { Size = UDim2.new(0.25, -3, 1, 0), BackgroundColor3 = T.Card, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Lime, Text = PRESETS[pk].label, Parent = preRow }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+		pb.MouseButton1Click:Connect(function() F.applyPreset(pk) end)
+		UI.presetBtns[pk] = pb
+	end
+
+	UI.learnSummaryLbl = New("TextLabel", { Position = UDim2.fromOffset(10, 96), Size = UDim2.new(1, -20, 0, 68), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Text, Text = "Online Learning...", Parent = rCard })
+	UI.logBox = New("TextLabel", { Position = UDim2.fromOffset(10, 168), Size = UDim2.new(1, -20, 1, -176), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.18, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = Color3.fromRGB(190, 220, 255), Text = "Terminal siap...", Parent = rCard }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
 end
 
 function F.buildConfigPage(pAi)
 	local card = makeGlassCard(pAi, { Size = UDim2.fromScale(1, 1) })
 	local sc = New("ScrollingFrame", { Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -24, 1, -16), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = card }, { New("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }) })
 
-	local function addInp(order, label, init, ph)
-		local wrap = New("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1, Parent = sc })
-		New("TextLabel", { Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = label, Parent = wrap })
-		return New("TextBox", { Position = UDim2.fromOffset(0, 15), Size = UDim2.new(1, 0, 0, 25), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, Font = Enum.Font.Gotham, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, PlaceholderText = ph or "", Text = init or "", ClearTextOnFocus = false, Parent = wrap }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }), New("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }) })
+	local ord = 0
+	local function addInp(label, init, ph)
+		ord += 1
+		local wrap = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1, Parent = sc })
+		New("TextLabel", { Size = UDim2.new(1, 0, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = label, Parent = wrap })
+		return New("TextBox", { Position = UDim2.fromOffset(0, 14), Size = UDim2.new(1, 0, 0, 24), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, ClipsDescendants = true, Font = Enum.Font.Gotham, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, PlaceholderText = ph or "", Text = init or "", ClearTextOnFocus = false, Parent = wrap }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }), New("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }) })
+	end
+	local function addCfgToggle(label, key)
+		ord += 1
+		local row = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Parent = sc })
+		New("TextLabel", { Size = UDim2.new(1, -72, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = label, Parent = row })
+		local btn = New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(62, 20), BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+		local function paint()
+			btn.BackgroundColor3 = C[key] and T.Lime or T.CardSoft
+			btn.TextColor3 = C[key] and T.Ink or T.Muted
+			btn.Text = C[key] and "ON" or "OFF"
+		end
+		paint()
+		UI.cfgToggles[key] = paint
+		btn.MouseButton1Click:Connect(function() C[key] = not C[key]; paint(); F.saveConfig() end)
 	end
 
-	UI.cfgUrlBox   = addInp(1, "9ROUTER BASE URL", C.baseUrl, "https://9router.dentsweb.my.id/v1")
-	UI.cfgKeyBox   = addInp(2, "9ROUTER API KEY (Tersimpan lokal di " .. CONFIG_FILE .. ")", C.apiKey, "sk-...")
-	UI.cfgModelBox = addInp(3, "MODEL FALLBACK CHAIN (Utama, Fallback 1, Fallback 2)", table.concat(C.models, ","), "axyz-combos,hermes-combos,bemfkgumi-combos")
-	UI.cfgHookBox  = addInp(4, "DISCORD WEBHOOK URL (Username: " .. C.webhookName .. ")", C.webhookUrl, "https://discord.com/api/webhooks/...")
-	UI.cfgBlurBox  = addInp(5, "GLASS BLUR SIZE (0 - 20)", tostring(C.glassBlur), "8")
+	UI.cfgUrlBox       = addInp("9ROUTER BASE URL", C.baseUrl, "https://9router.dentsweb.my.id/v1")
+	UI.cfgKeyBox       = addInp("9ROUTER API KEY (Tersimpan lokal di " .. CONFIG_FILE .. ")", C.apiKey, "sk-...")
+	UI.cfgModelBox     = addInp("MODEL FALLBACK CHAIN (Utama, Fallback 1, Fallback 2)", table.concat(C.models, ","), "axyz-combos,hermes-combos,bemfkgumi-combos")
+	UI.cfgHookBox      = addInp("DISCORD WEBHOOK URL (Username: " .. C.webhookName .. ")", C.webhookUrl, "https://discord.com/api/webhooks/...")
+	UI.cfgReportBox    = addInp("INTERVAL LAPORAN DISCORD (menit, 0 = Mati)", tostring(C.reportIntervalMin), "15")
+	UI.cfgReconnectBox = addInp("AUTO-RECONNECT LOADER (File Workspace cth AxaHub/FlopAI_Standalone.lua atau URL https://...)", C.reconnectSource, DEFAULT_SCRIPT)
+	UI.cfgBlurBox      = addInp("GLASS BLUR SIZE (0 - 20)", tostring(C.glassBlur), "8")
 
-	local btnRow = New("Frame", { LayoutOrder = 6, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, Parent = sc })
-	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), Parent = btnRow })
-	UI.btnSaveCfg    = New("TextButton", { Size = UDim2.new(0.25, -4, 1, 0), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Ink, Text = "SAVE CONFIG", Parent = btnRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
-	UI.btnTest9R     = New("TextButton", { Size = UDim2.new(0.25, -4, 1, 0), BackgroundColor3 = T.Cyan, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Ink, Text = "TEST 9ROUTER", Parent = btnRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
-	UI.btnTestHook   = New("TextButton", { Size = UDim2.new(0.25, -4, 1, 0), BackgroundColor3 = Color3.fromRGB(114, 137, 218), BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = Color3.new(1, 1, 1), Text = "TEST WEBHOOK", Parent = btnRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
-	UI.btnResetLearn = New("TextButton", { Size = UDim2.new(0.25, -4, 1, 0), BackgroundColor3 = T.Red, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = Color3.new(1, 1, 1), Text = "RESET BELAJAR", Parent = btnRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	addCfgToggle("Auto-Run Script Saat Reconnect / Teleport (queue_on_teleport)", "autoRunReconnect")
+	addCfgToggle("Auto-Rejoin Map Jika Terputus / Error Disconnect", "autoRejoinOnError")
+	addCfgToggle("Discord Webhook Aktif (Master)", "webhookEnabled")
+	addCfgToggle("Discord Notif Naik Peringkat Sultan", "webhookOnRank")
 
-	UI.cfgStatusLbl = New("TextLabel", { LayoutOrder = 7, Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "GameId: " .. tostring(game.GameId) .. " | Webhook: " .. (C.webhookEnabled and "ON" or "OFF"), Parent = sc })
+	ord += 1
+	local btnRow = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, Parent = sc })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), Parent = btnRow })
+	UI.btnSaveCfg      = New("TextButton", { Size = UDim2.new(0.20, -4, 1, 0), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = "SAVE CONFIG", Parent = btnRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	UI.btnTest9R       = New("TextButton", { Size = UDim2.new(0.20, -4, 1, 0), BackgroundColor3 = T.Cyan, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = "TEST 9ROUTER", Parent = btnRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	UI.btnTestHook     = New("TextButton", { Size = UDim2.new(0.20, -4, 1, 0), BackgroundColor3 = Color3.fromRGB(114, 137, 218), BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = Color3.new(1, 1, 1), Text = "TEST WEBHOOK", Parent = btnRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	UI.btnArmReconnect = New("TextButton", { Size = UDim2.new(0.20, -4, 1, 0), BackgroundColor3 = T.Amber, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = "ARM RECONNECT", Parent = btnRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	UI.btnResetLearn   = New("TextButton", { Size = UDim2.new(0.20, -4, 1, 0), BackgroundColor3 = T.Red, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = Color3.new(1, 1, 1), Text = "RESET BELAJAR", Parent = btnRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+
+	ord += 1
+	UI.cfgStatusLbl = New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "GameId: " .. tostring(game.GameId) .. " | PlaceId: " .. tostring(game.PlaceId), Parent = sc })
 end
 
 function F.buildUI()
@@ -1209,12 +2012,12 @@ function F.buildUI()
 
 	UI.dockBtn = New("TextButton", {
 		Name = "FlopAIDock", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
-		Size = UDim2.fromOffset(118, 36), BackgroundColor3 = T.Glass, BackgroundTransparency = 0.14,
+		Size = UDim2.fromOffset(124, 36), BackgroundColor3 = T.Glass, BackgroundTransparency = 0.14,
 		BorderSizePixel = 0, Text = "", AutoButtonColor = false, Parent = UI.gui,
 	}, { New("UICorner", { CornerRadius = UDim.new(1, 0) }), New("UIStroke", { Thickness = 1.4, Color = T.Lime, Transparency = 0.25 }) })
 	UI.dockLabel = New("TextLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = T.Lime, Text = "FLOP AI • 60s", Parent = UI.dockBtn })
 
-	local BASE_W, BASE_H = 740, 480
+	local BASE_W, BASE_H = 760, 495
 	UI.mainWin = New("Frame", {
 		Name = "GlassWindow", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.fromOffset(BASE_W, BASE_H), BackgroundColor3 = T.BgDeep, BackgroundTransparency = C.glassAlpha,
@@ -1223,7 +2026,7 @@ function F.buildUI()
 
 	UI.mainScale = New("UIScale", { Scale = 1, Parent = UI.mainWin })
 	local mStroke = New("UIStroke", { Thickness = 1.5, Color = T.Stroke, Transparency = 0.52, Parent = UI.mainWin })
-	New("UIGradient", { Rotation = 45, Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, T.Cyan), ColorSequenceKeypoint.new(0.5, T.Lime), ColorSequenceKeypoint.new(1, Color3.fromRGB(168, 120, 255)) }), Parent = mStroke })
+	New("UIGradient", { Rotation = 45, Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, T.Cyan), ColorSequenceKeypoint.new(0.5, T.Lime), ColorSequenceKeypoint.new(1, T.Purple) }), Parent = mStroke })
 	New("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.94, BorderSizePixel = 0, ZIndex = 0, Parent = UI.mainWin }, {
 		New("UICorner", { CornerRadius = UDim.new(0, 18) }),
 		New("UIGradient", { Rotation = 125, Color = ColorSequence.new(T.Cyan, Color3.fromRGB(150, 90, 255)), Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.72), NumberSequenceKeypoint.new(0.5, 0.95), NumberSequenceKeypoint.new(1, 0.80) }) }),
@@ -1241,8 +2044,9 @@ function F.buildUI()
 
 	-- Header
 	local header = New("Frame", { Size = UDim2.new(1, 0, 0, 42), BackgroundColor3 = T.Glass, BackgroundTransparency = 0.25, BorderSizePixel = 0, Parent = UI.mainWin })
-	New("TextLabel", { Position = UDim2.fromOffset(16, 4), Size = UDim2.fromOffset(230, 18), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "FLOP AI TERMINAL", Parent = header })
-	UI.subTitleLbl = New("TextLabel", { Position = UDim2.fromOffset(16, 22), Size = UDim2.fromOffset(340, 14), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Tick #0 • Harga baru 60s • AI: Local Quant", Parent = header })
+	New("TextLabel", { Position = UDim2.fromOffset(16, 4), Size = UDim2.fromOffset(220, 18), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "FLOP SULTAN HUNTER", Parent = header })
+	UI.paperBadge = New("TextLabel", { Position = UDim2.fromOffset(212, 5), Size = UDim2.fromOffset(88, 16), BackgroundColor3 = T.Amber, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = "PAPER MODE", Visible = C.paperTrade, Parent = header }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+	UI.subTitleLbl = New("TextLabel", { Position = UDim2.fromOffset(16, 22), Size = UDim2.fromOffset(420, 14), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Tick #0 • Harga baru 60s • AI: Local Quant", Parent = header })
 	local tickBg = New("Frame", { Position = UDim2.new(0, 0, 1, -2), Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Parent = header })
 	UI.tickBarFill = New("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Parent = tickBg })
 
@@ -1254,7 +2058,6 @@ function F.buildUI()
 	UI.btnMask    = mkHBtn(76, 62, "HIDE Rp", T.CardSoft, T.Cyan)
 	UI.btnRefresh = mkHBtn(144, 68, "REFRESH", T.CardSoft, T.Lime)
 
-	-- Drag header
 	local drag, dStart, sPos
 	ST.conns[#ST.conns + 1] = header.InputBegan:Connect(function(inp)
 		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
@@ -1284,23 +2087,24 @@ function F.buildUI()
 	end
 	UI.kpiTotalVal, UI.kpiTotalSub = mkKpi(1, "TOTAL NILAI ASET", T.Lime)
 	UI.kpiTunaiVal, UI.kpiTunaiSub = mkKpi(2, "TUNAI DI FLOP",    T.Cyan)
-	UI.kpiAsetVal,  UI.kpiAsetSub  = mkKpi(3, "ASET DIMILIKI",    Color3.fromRGB(168, 130, 255))
+	UI.kpiAsetVal,  UI.kpiAsetSub  = mkKpi(3, "ASET DIMILIKI",    T.Purple)
 	UI.kpiPnl12Val, UI.kpiPnl12Sub = mkKpi(4, "UNTUNG/RUGI 12J",  T.Green)
 	UI.kpiNetVal,   UI.kpiNetSub   = mkKpi(5, "UNTUNG BERSIH",    T.Amber)
 
-	-- Nav Tabs
+	-- 6 Nav Tabs
 	local navRow = New("Frame", { Position = UDim2.fromOffset(12, 110), Size = UDim2.new(1, -24, 0, 28), BackgroundTransparency = 1, Parent = UI.mainWin })
-	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = navRow })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = navRow })
 	local pHost = New("Frame", { Position = UDim2.fromOffset(12, 144), Size = UDim2.new(1, -24, 1, -156), BackgroundTransparency = 1, Parent = UI.mainWin })
 
 	for idx, def in ipairs({
 		{ id = "market",  label = "Market & Chart" },
-		{ id = "porto",   label = "Portofolio & Wallet" },
-		{ id = "riwayat", label = "Riwayat & Sultan" },
-		{ id = "auto",    label = "Auto & Learning" },
-		{ id = "ai",      label = "9Router & Discord" },
+		{ id = "sultan",  label = "Sultan Hunter" },
+		{ id = "porto",   label = "Portofolio" },
+		{ id = "riwayat", label = "Riwayat & News" },
+		{ id = "auto",    label = "Auto & Rules" },
+		{ id = "ai",      label = "Config & Hook" },
 	}) do
-		local b = New("TextButton", { LayoutOrder = idx, Size = UDim2.new(0.2, -5, 1, 0), BackgroundColor3 = T.Card, BackgroundTransparency = 0.30, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = T.Text, Text = def.label, Parent = navRow }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.78 }) })
+		local b = New("TextButton", { LayoutOrder = idx, Size = UDim2.new(1 / 6, -4, 1, 0), BackgroundColor3 = T.Card, BackgroundTransparency = 0.30, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = T.Text, Text = def.label, Parent = navRow }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.78 }) })
 		local pg = New("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, Parent = pHost })
 		b.MouseButton1Click:Connect(function() F.switchPage(def.id) end)
 		UI.navBtns[def.id] = b
@@ -1308,11 +2112,13 @@ function F.buildUI()
 	end
 
 	F.buildMarketPage(UI.pages.market)
+	F.buildSultanPage(UI.pages.sultan)
 	F.buildPortoPage(UI.pages.porto)
 	F.buildRiwayatPage(UI.pages.riwayat)
 	F.buildAutoPage(UI.pages.auto)
 	F.buildConfigPage(UI.pages.ai)
 	F.bindActions()
+	F.syncAutoControls()
 	F.switchPage("market")
 end
 
@@ -1321,8 +2127,9 @@ function F.drawChart(id, hist)
 	UI.chartCanvas:ClearAllChildren()
 	if type(hist) ~= "table" or #hist < 2 then return end
 	local meta  = ST.ASET_BY_ID[id] or {}
-	local owned = (ST.akunData and ST.akunData.aset and ST.akunData.aset[id]) or 0
-	local modal = (ST.akunData and ST.akunData.modal and ST.akunData.modal[id]) or 0
+	local acc   = F.getActiveAccount()
+	local owned = (acc and acc.aset and acc.aset[id]) or 0
+	local modal = (acc and acc.modal and acc.modal[id]) or 0
 	local avgM  = owned > 0 and (modal / owned) or nil
 
 	local minV, maxV = math.huge, -math.huge
@@ -1377,22 +2184,23 @@ function F.refreshDetail()
 
 	F.drawChart(ST.selectedAsset, ST.hargaMap[ST.selectedAsset])
 
-	local owned = (ST.akunData and ST.akunData.aset and ST.akunData.aset[ST.selectedAsset]) or 0
+	local acc   = F.getActiveAccount()
+	local owned = (acc and acc.aset and acc.aset[ST.selectedAsset]) or 0
 	if owned > 0 then
 		local _, sellP = F.getBuySellPrice(ST.selectedAsset)
 		local val = owned * (sellP or 0)
-		local modal = (ST.akunData and ST.akunData.modal and ST.akunData.modal[ST.selectedAsset]) or val
+		local modal = (acc and acc.modal and acc.modal[ST.selectedAsset]) or val
 		local pnl = val - modal
 		local pct = modal > 0 and (pnl / modal * 100) or 0
 		UI.posLbl.Text = ("Asetmu: %s %s  |  Nilai: %s  |  Avg: %s  |  Untung: %s (%+.1f%%)"):format(F.formatQty(owned), ST.selectedAsset, F.maskOr(F.formatRp(val)), F.formatRp(modal / owned), F.maskOr((pnl >= 0 and "+" or "") .. F.formatRp(pnl)), pct)
 		UI.posLbl.TextColor3 = pnl >= 0 and T.Green or T.Red
 	else
-		UI.posLbl.Text = "Asetmu: Belum memiliki " .. ST.selectedAsset .. " • Saldo siap: " .. F.maskOr(F.formatRp(ST.akunData and ST.akunData.saldo or 0))
+		UI.posLbl.Text = "Asetmu: Belum memiliki " .. ST.selectedAsset .. " • Saldo siap: " .. F.maskOr(F.formatRp(acc and acc.saldo or 0))
 		UI.posLbl.TextColor3 = T.Muted
 	end
 
 	local newsLine = info.newsText and (" | Berita: " .. info.newsText) or ""
-	UI.quantInfoLbl.Text = ("QUANT: %s (%s %d%%) • OU Z=%.2f • RSI10=%.0f • Pola '%s' (U:%d D:%d) • WR %.1f%% (%d tick, streak %d)%s"):format(info.action, info.direction, info.confidence, info.zScore, info.rsi, info.patKey, info.patUp, info.patDn, info.winrate, info.totalSamples, info.streak, newsLine)
+	UI.quantInfoLbl.Text = ("QUANT: %s (%s %d%%) • Z=%.2f • RSI=%.0f • Edge %.1f%% • WR %.1f%% (%d)%s"):format(info.action, info.direction, info.confidence, info.zScore, info.rsi, info.expectedEdge or 0, info.winrate, info.totalSamples, newsLine)
 
 	local aiV = ST.aiVerdictById[ST.selectedAsset]
 	if aiV then
@@ -1405,18 +2213,65 @@ function F.refreshDetail()
 	F.updateOrderPreview()
 end
 
+function F.refreshSultanPage(kpi)
+	local gap = F.computeRankGap(kpi)
+	local rankTxt = gap.myRank and ("#" .. gap.myRank .. " di Papan Sultan") or "Belum masuk Top 10"
+	UI.sultanHeroLbl.Text = ("Posisi Kamu: %s  |  Mode: %s%s\nUntung Bersih: %s  |  Kecepatan: %s/jam\nETA Salip Target: %s  |  ETA #1: %s"):format(
+		rankTxt, C.brainMode:upper(), C.paperTrade and " [PAPER]" or "",
+		F.maskOr((gap.myNet >= 0 and "+" or "") .. F.formatRp(gap.myNet)),
+		F.maskOr(F.formatRp(gap.rpPerHour)), gap.etaNext, gap.etaTop1
+	)
+
+	local function setBar(lbl, bar, title, cur, target, gapVal)
+		local pct = target > 0 and math.clamp(cur / target, 0, 1) or (cur > 0 and 1 or 0)
+		lbl.Text = ("%s — Kurang %s (%.1f%%)"):format(title, F.maskOr(F.formatRp(gapVal)), pct * 100)
+		tw(bar, 0.25, { Size = UDim2.fromScale(pct, 1) })
+	end
+	setBar(UI.gap10Lbl, UI.gap10Bar, "Masuk Top 10 (" .. F.formatRp(gap.top10Val) .. ")", gap.myNet, gap.top10Val, gap.top10Gap)
+	setBar(UI.gapNextLbl, UI.gapNextBar, ("Salip #%d %s"):format(gap.nextIdx, gap.nextName), gap.myNet, gap.nextVal, gap.nextGap)
+	setBar(UI.gap1Lbl, UI.gap1Bar, ("Sultan #1 %s"):format(gap.top1Name), gap.myNet, gap.top1Val, gap.top1Gap)
+
+	local totT = ST.sessionWins + ST.sessionLosses
+	local sWr = totT > 0 and (ST.sessionWins / totT * 100) or 0
+	local tgtStr = C.sessionTargetRp > 0 and (F.formatRp(kpi.sessionDelta) .. " / " .. F.formatRp(C.sessionTargetRp)) or "Off"
+	UI.sessionStatLbl.Text = ("Sesi: %s%s • Win/Loss: %dW/%dL (%.0f%%) • Drawdown: %.1f%%\nTarget Sesi: %s • Auto-Trade: %s • Auto-TopUp: %s"):format(
+		kpi.sessionDelta >= 0 and "+" or "", F.maskOr(F.formatRp(kpi.sessionDelta)),
+		ST.sessionWins, ST.sessionLosses, sWr, kpi.drawdownPct,
+		tgtStr, C.autoTrade and "ON" or "OFF", C.autoTopUp and "ON" or "OFF"
+	)
+
+	for _, ch in ipairs(UI.limitScroll:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
+	local count = 0
+	for id, rule in pairs(C.limitRules) do
+		count += 1
+		local buyT, sellT = tonumber(rule.buyBelow) or 0, tonumber(rule.sellAbove) or 0
+		local curP = F.getAssetPrice(id) or 0
+		local row = New("Frame", { LayoutOrder = count, Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.42, BorderSizePixel = 0, Parent = UI.limitScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+		New("TextLabel", { Position = UDim2.fromOffset(8, 2), Size = UDim2.new(1, -56, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = ("%s (Now: %s)"):format(id, F.formatRp(curP)), Parent = row })
+		New("TextLabel", { Position = UDim2.fromOffset(8, 16), Size = UDim2.new(1, -56, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = ("Beli <= %s  |  Jual >= %s"):format(buyT > 0 and F.formatRp(buyT) or "-", sellT > 0 and F.formatRp(sellT) or "-"), Parent = row })
+		local del = New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(40, 20), BackgroundColor3 = T.Red, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = Color3.new(1, 1, 1), Text = "DEL", Parent = row }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+		del.MouseButton1Click:Connect(function()
+			C.limitRules[id] = nil; F.saveConfig(); F.refreshSultanPage(F.computeKPIs())
+		end)
+	end
+	if count == 0 then
+		New("TextLabel", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true, TextColor3 = T.Muted, Text = "Belum ada Limit Order manual. Masukkan ID aset & target harga di atas.", Parent = UI.limitScroll })
+	end
+end
+
 function F.refreshPorto(kpi)
 	UI.allocBar:ClearAllChildren()
 	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Parent = UI.allocBar })
 	for _, ch in ipairs(UI.holdingsScroll:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
 
+	local acc = F.getActiveAccount()
 	local items = {}
-	if ST.akunData and type(ST.akunData.aset) == "table" then
-		for id, qty in pairs(ST.akunData.aset) do
+	if acc and type(acc.aset) == "table" then
+		for id, qty in pairs(acc.aset) do
 			if type(qty) == "number" and qty > 0 then
 				local _, sp = F.getBuySellPrice(id)
 				local val = qty * (sp or 0)
-				local modal = (ST.akunData.modal and ST.akunData.modal[id]) or val
+				local modal = (acc.modal and acc.modal[id]) or val
 				table.insert(items, { id = id, qty = qty, val = val, modal = modal, col = ASSET_COLORS[id] or T.Lime })
 			end
 		end
@@ -1447,12 +2302,17 @@ function F.refreshPorto(kpi)
 			end)
 		end
 	end
-	UI.walletBalanceLbl.Text = ("Dompet Uang: %s\nSaldo FLOP: %s"):format(F.maskOr(F.formatRp(F.getWalletUang())), F.maskOr(F.formatRp(kpi.saldo)))
+	UI.walletBalanceLbl.Text = ("Mode: %s\nDompet Uang: %s\nSaldo FLOP: %s  |  Auto-TopUp: %s"):format(
+		C.paperTrade and "PAPER TRADE (SIMULASI)" or "LIVE ACCOUNT",
+		F.maskOr(F.formatRp(F.getWalletUang())), F.maskOr(F.formatRp(kpi.saldo)),
+		C.autoTopUp and "ON" or "OFF"
+	)
 end
 
 function F.refreshRiwayatAndSultan()
 	for _, ch in ipairs(UI.historyScroll:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
-	local riw = (ST.akunData and ST.akunData.riwayat) or {}
+	local acc = F.getActiveAccount()
+	local riw = (acc and acc.riwayat) or {}
 	if #riw == 0 then
 		New("TextLabel", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = T.Muted, Text = "Belum ada riwayat transaksi.", Parent = UI.historyScroll })
 	else
@@ -1506,7 +2366,7 @@ function F.refreshAllUI()
 	local _, myRank = F.readSultanBoard()
 
 	UI.kpiTotalVal.Text = F.maskOr(F.formatRp(kpi.totalVal))
-	UI.kpiTotalSub.Text = "Modal masuk: " .. F.maskOr(F.formatRp(kpi.masuk))
+	UI.kpiTotalSub.Text = (C.paperTrade and "[PAPER] Modal: " or "Modal masuk: ") .. F.maskOr(F.formatRp(kpi.masuk))
 	UI.kpiTunaiVal.Text = F.maskOr(F.formatRp(kpi.saldo))
 	UI.kpiTunaiSub.Text = "Dompet: " .. F.maskOr(F.formatRp(F.getWalletUang()))
 	UI.kpiAsetVal.Text  = F.maskOr(F.formatRp(kpi.assetVal))
@@ -1530,21 +2390,23 @@ function F.refreshAllUI()
 		b.TextColor3 = on and T.Ink or T.Text
 	end
 
+	local acc = F.getActiveAccount()
 	for _, ch in ipairs(UI.assetScroll:GetChildren()) do if ch:IsA("TextButton") then ch:Destroy() end end
 	local list = {}
 	for _, a in ipairs(F.getActiveAssets()) do
-		local owned = (ST.akunData and ST.akunData.aset and ST.akunData.aset[a.id]) or 0
+		local owned = (acc and acc.aset and acc.aset[a.id]) or 0
 		if ST.activeFilter == "All" or (ST.activeFilter == "Own" and owned > 0) or a.jenis == ST.activeFilter then
 			table.insert(list, a)
 		end
 	end
 	table.sort(list, function(a, b)
 		local ia, ib = ST.analysisById[a.id], ST.analysisById[b.id]
-		if ST.activeSort == "12H" then return (ia and ia.chg12h or -999) > (ib and ib.chg12h or -999)
+		if ST.activeSort == "EDGE" then return (ia and ia.sultanScore or 0) > (ib and ib.sultanScore or 0)
+		elseif ST.activeSort == "12H" then return (ia and ia.chg12h or -999) > (ib and ib.chg12h or -999)
 		elseif ST.activeSort == "Z" then return (ia and ia.zScore or 999) < (ib and ib.zScore or 999)
 		elseif ST.activeSort == "OWN" then
-			local qa = (ST.akunData and ST.akunData.aset and ST.akunData.aset[a.id]) or 0
-			local qb = (ST.akunData and ST.akunData.aset and ST.akunData.aset[b.id]) or 0
+			local qa = (acc and acc.aset and acc.aset[a.id]) or 0
+			local qb = (acc and acc.aset and acc.aset[b.id]) or 0
 			return (qa * (ia and ia.price or 0)) > (qb * (ib and ib.price or 0))
 		end
 		return (ia and ia.confidence or 0) > (ib and ib.confidence or 0)
@@ -1574,10 +2436,11 @@ function F.refreshAllUI()
 	end
 	local sI = ST.analysisById[ST.selectedAsset]
 	local wT = sI and ("[OU:%.2f Mom:%.2f RSI:%.2f Pat:%.2f News:%.2f]"):format(sI.weights[1] or 0, sI.weights[2] or 0, sI.weights[3] or 0, sI.weights[4] or 0, sI.weights[5] or 0) or "-"
-	UI.learnSummaryLbl.Text = ("ONLINE LEARNING ENGINE\n• Quant Global WR: %.1f%% (%d/%d tick)\n• 9Router AI WR: %.1f%% (%d/%d verdict)\n• Bobot %s: %s"):format(totQ > 0 and (hitQ / totQ * 100) or 0, hitQ, totQ, totA > 0 and (hitA / totA * 100) or 0, hitA, totA, ST.selectedAsset, wT)
-	UI.logBox.Text = #ST.activityLogs > 0 and table.concat(ST.activityLogs, "\n", 1, math.min(14, #ST.activityLogs)) or "Terminal siap..."
+	UI.learnSummaryLbl.Text = ("ONLINE LEARNING (%s)\n• Quant WR: %.1f%% (%d/%d) | AI WR: %.1f%% (%d/%d)\n• Bobot %s: %s"):format(C.paperTrade and "PAPER" or "LIVE", totQ > 0 and (hitQ / totQ * 100) or 0, hitQ, totQ, totA > 0 and (hitA / totA * 100) or 0, hitA, totA, ST.selectedAsset, wT)
+	UI.logBox.Text = #ST.activityLogs > 0 and table.concat(ST.activityLogs, "\n", 1, math.min(13, #ST.activityLogs)) or "Terminal siap..."
 
 	F.refreshDetail()
+	F.refreshSultanPage(kpi)
 	F.refreshPorto(kpi)
 	F.refreshRiwayatAndSultan()
 end
@@ -1586,10 +2449,10 @@ end
 function F.fetchAiSync(assetId)
 	if ST.aiBusy then return nil end
 	ST.aiBusy = true
-	UI.btnAskOne.Text = "Analyzing " .. assetId .. "..."
+	if UI.btnAskOne then UI.btnAskOne.Text = "Analyzing " .. assetId .. "..." end
 	local v, err = F.query9Router(assetId)
 	ST.aiBusy = false
-	UI.btnAskOne.Text = "Ask 9Router AI (Aset Ini)"
+	if UI.btnAskOne then UI.btnAskOne.Text = "Ask 9Router AI (Aset Ini)" end
 	if v then
 		ST.aiVerdictById[assetId] = v
 		local mem = F.getAssetMem(assetId)
@@ -1613,9 +2476,12 @@ function F.fetchAiSync(assetId)
 end
 
 function F.applyConfig()
-	C.baseUrl    = F.trim(UI.cfgUrlBox.Text)
-	C.apiKey     = F.trim(UI.cfgKeyBox.Text)
-	C.webhookUrl = F.trim(UI.cfgHookBox.Text)
+	C.baseUrl         = F.trim(UI.cfgUrlBox.Text)
+	C.apiKey          = F.trim(UI.cfgKeyBox.Text)
+	C.webhookUrl      = F.trim(UI.cfgHookBox.Text)
+	C.reconnectSource = F.trim(UI.cfgReconnectBox.Text) ~= "" and F.trim(UI.cfgReconnectBox.Text) or DEFAULT_SCRIPT
+	local rep = tonumber(UI.cfgReportBox.Text)
+	if rep then C.reportIntervalMin = math.clamp(math.floor(rep), 0, 120) end
 	local models = {}
 	for part in string.gmatch(UI.cfgModelBox.Text, "[^,]+") do
 		local m = F.trim(part)
@@ -1629,8 +2495,8 @@ function F.applyConfig()
 	end
 	local ok = F.saveConfig()
 	UI.cfgStatusLbl.Text = (ok and "Tersimpan: " .. CONFIG_FILE or "Aktif di RAM") .. " | Chain: " .. table.concat(C.models, " -> ")
-	F.pushLog("Config 9Router & Discord disimpan.")
-	F.notify("FLOP AI", "Config disimpan.", 3)
+	F.pushLog("Config disimpan.")
+	F.notify("FLOP Sultan Hunter", "Config disimpan.", 3)
 end
 
 function F.cleanup()
@@ -1638,6 +2504,7 @@ function F.cleanup()
 	for _, c in ipairs(ST.conns) do pcall(function() c:Disconnect() end) end
 	ST.conns = {}
 	F.saveMemory()
+	F.savePaper()
 	if UI.blur and UI.blur.Parent then UI.blur:Destroy() end
 	if UI.gui and UI.gui.Parent then UI.gui:Destroy() end
 	_G.__FlopAIStandaloneCleanup = nil
@@ -1655,9 +2522,9 @@ function F.bindActions()
 		task.spawn(function()
 			local cands = {}
 			for _, a in ipairs(F.getActiveAssets()) do
-				if not (C.skipValas and a.jenis == "Valas") and ST.analysisById[a.id] then table.insert(cands, ST.analysisById[a.id]) end
+				if F.isAssetAllowed(a) and ST.analysisById[a.id] then table.insert(cands, ST.analysisById[a.id]) end
 			end
-			table.sort(cands, function(a, b) return a.confidence > b.confidence end)
+			table.sort(cands, function(a, b) return (a.sultanScore or 0) > (b.sultanScore or 0) end)
 			for i = 1, math.min(3, #cands) do
 				if not ST.alive then break end
 				F.fetchAiSync(cands[i].id)
@@ -1670,7 +2537,7 @@ function F.bindActions()
 		task.spawn(function()
 			local ok, msg
 			if ST.orderMode == "beli" then
-				ok, msg = F.executeBuy(ST.selectedAsset, ST.orderNominalRp, "Manual")
+				ok, msg = F.executeBuy(ST.selectedAsset, ST.orderNominalRp, "Manual", false)
 			else
 				local _, sp = F.getBuySellPrice(ST.selectedAsset)
 				ok, msg = F.executeSellUnit(ST.selectedAsset, (sp and sp > 0) and (ST.orderNominalRp / sp) or 0, ST.sellAllFlag, "Manual")
@@ -1682,8 +2549,9 @@ function F.bindActions()
 	UI.btnPanicSell.MouseButton1Click:Connect(function()
 		task.spawn(function()
 			F.refreshAkun()
+			local acc = F.getActiveAccount()
 			local sold = 0
-			for id, qty in pairs((ST.akunData and ST.akunData.aset) or {}) do
+			for id, qty in pairs((acc and acc.aset) or {}) do
 				if type(qty) == "number" and qty > 0 then
 					if F.executeSellUnit(id, qty, true, "Panic Sell") then sold += 1 end
 					task.wait(0.3)
@@ -1697,7 +2565,7 @@ function F.bindActions()
 		task.spawn(function()
 			local rp = tonumber(UI.walletBox.Text:gsub("%D", "")) or 0
 			local ok, msg = F.executeWallet("isi", rp)
-			F.notify("FLOP Top Up", ok and ("+" .. F.formatRp(rp) .. " masuk FLOP!") or tostring(msg), 3)
+			F.notify("FLOP Top Up", ok and ("+" .. F.formatRp(rp) .. " masuk!") or tostring(msg), 3)
 			if ST.alive then F.refreshAllUI() end
 		end)
 	end)
@@ -1705,11 +2573,62 @@ function F.bindActions()
 		task.spawn(function()
 			local rp = tonumber(UI.walletBox.Text:gsub("%D", "")) or 0
 			local ok, msg = F.executeWallet("tarik", rp)
-			F.notify("FLOP Withdraw", ok and (F.formatRp(rp) .. " kembali ke dompet!") or tostring(msg), 3)
+			F.notify("FLOP Withdraw", ok and (F.formatRp(rp) .. " ditarik!") or tostring(msg), 3)
 			if ST.alive then F.refreshAllUI() end
 		end)
 	end)
+	UI.btnResetPaper.MouseButton1Click:Connect(function()
+		ST.paperAkun = F.makeFreshPaper()
+		F.savePaper()
+		ST.sessionStartNet = nil; ST.sessionPeakEquity = nil
+		F.pushLog("Paper Trade di-reset ke " .. F.formatRp(C.paperStartRp))
+		F.notify("Paper Trade", "Saldo simulasi di-reset ke " .. F.formatRp(C.paperStartRp), 3)
+		F.refreshAllUI()
+	end)
+
+	-- Sultan Hunter actions
+	UI.btnFillSel.MouseButton1Click:Connect(function()
+		UI.limAssetBox.Text = ST.selectedAsset
+		local p = F.getAssetPrice(ST.selectedAsset) or 0
+		if p > 0 then
+			UI.limBuyBox.Text = tostring(math.floor(p * 0.94))
+			UI.limSellBox.Text = tostring(math.floor(p * 1.08))
+		end
+	end)
+	UI.btnAddLimit.MouseButton1Click:Connect(function()
+		local id = F.trim(UI.limAssetBox.Text):upper()
+		if not ST.ASET_BY_ID[id] then F.notify("Limit Sniper", "ID aset tidak valid: " .. id, 3); return end
+		local b = tonumber(UI.limBuyBox.Text:gsub("[^%d%.]", "")) or 0
+		local s = tonumber(UI.limSellBox.Text:gsub("[^%d%.]", "")) or 0
+		if b <= 0 and s <= 0 then F.notify("Limit Sniper", "Isi minimal target Beli atau Jual.", 3); return end
+		C.limitRules[id] = { buyBelow = b, sellAbove = s }
+		F.saveConfig()
+		F.pushLog(("Limit %s diset: Buy<=%s Sell>=%s"):format(id, F.formatRp(b), F.formatRp(s)))
+		F.refreshSultanPage(F.computeKPIs())
+	end)
+	UI.btnResetSess.MouseButton1Click:Connect(function()
+		ST.sessionStartTs = os.time(); ST.sessionStartNet = nil; ST.sessionPeakEquity = nil
+		ST.sessionWins = 0; ST.sessionLosses = 0
+		F.pushLog("Statistik sesi di-reset.")
+		F.refreshAllUI()
+	end)
+	UI.btnSendReport.MouseButton1Click:Connect(function()
+		task.spawn(function()
+			local kpi = F.computeKPIs()
+			local gap = F.computeRankGap(kpi)
+			local ok, msg = F.sendDiscord("LAPORAN SULTAN HUNTER", ("Peringkat: **%s** | Mode: **%s**"):format(gap.myRank and ("#" .. gap.myRank) or "Unranked", C.brainMode:upper()), 5763719, {
+				{ name = "Untung Bersih", value = F.formatRp(kpi.netProfit), inline = true },
+				{ name = "Profit Sesi", value = (kpi.sessionDelta >= 0 and "+" or "") .. F.formatRp(kpi.sessionDelta), inline = true },
+				{ name = "Speed / ETA Next", value = F.formatRp(gap.rpPerHour) .. "/jam (" .. gap.etaNext .. ")", inline = true },
+				{ name = "Gap Top 10 / #1", value = F.formatRp(gap.top10Gap) .. " / " .. F.formatRp(gap.top1Gap), inline = false },
+			})
+			F.notify("Laporan Discord", ok and "Terkirim ke Trading Notifier!" or ("Gagal: " .. tostring(msg)), 4)
+		end)
+	end)
+
+	-- Config actions
 	UI.btnSaveCfg.MouseButton1Click:Connect(F.applyConfig)
+	UI.btnArmReconnect.MouseButton1Click:Connect(function() F.applyConfig(); F.armAutoReconnect(true) end)
 	UI.btnTest9R.MouseButton1Click:Connect(function()
 		F.applyConfig()
 		task.spawn(function()
@@ -1721,7 +2640,7 @@ function F.bindActions()
 		F.applyConfig()
 		task.spawn(function()
 			local kpi = F.computeKPIs()
-			local ok, msg = F.sendDiscord("TEST CONNECTION — FLOP AI TERMINAL", "Webhook Discord **Trading Notifier** aktif dan terhubung!", 5763719, {
+			local ok, msg = F.sendDiscord("TEST CONNECTION — FLOP SULTAN HUNTER", "Webhook Discord **Trading Notifier** aktif!", 5763719, {
 				{ name = "Total Nilai Aset", value = F.formatRp(kpi.totalVal), inline = true },
 				{ name = "Tunai FLOP", value = F.formatRp(kpi.saldo), inline = true },
 				{ name = "Untung Bersih", value = F.formatRp(kpi.netProfit), inline = true },
@@ -1733,8 +2652,7 @@ function F.bindActions()
 	end)
 	UI.btnResetLearn.MouseButton1Click:Connect(function()
 		ST.memory = { version = 1, assets = {} }
-		F.saveMemory()
-		F.evaluateAll(false)
+		F.saveMemory(); F.evaluateAll(false)
 		F.pushLog("Memori belajar di-reset.")
 		F.refreshAllUI()
 	end)
@@ -1747,8 +2665,7 @@ function F.bindActions()
 		F.refreshAllUI()
 	end)
 	local function setVis(vis)
-		ST.panelVisible = vis
-		UI.mainWin.Visible = vis
+		ST.panelVisible = vis; UI.mainWin.Visible = vis
 		if UI.blur then UI.blur.Enabled = vis and (C.glassBlur > 0) end
 	end
 	UI.btnHide.MouseButton1Click:Connect(function() setVis(false) end)
@@ -1770,10 +2687,16 @@ function F.onMarketTick(forceNew)
 	F.refreshAllUI()
 
 	if isNew then
-		F.pushLog("Tick #" .. tostring(jam) .. " -> Quant & AI WR dievaluasi.")
+		F.pushLog(("Tick #%d -> Mode %s%s dievaluasi."):format(jam, C.brainMode:upper(), C.paperTrade and " [PAPER]" or ""))
 		task.spawn(function()
-			if C.autoAiOnTick and F.trim(C.apiKey) ~= "" then F.fetchAiSync(ST.selectedAsset) end
-			if C.autoTrade then F.runAutoTrade(); if ST.alive then F.refreshAllUI() end end
+			if C.autoAiOnTick and C.brainMode ~= "manual" and F.trim(C.apiKey) ~= "" and not C.autoTrade then
+				F.fetchAiSync(ST.selectedAsset)
+			end
+			if C.autoTrade then
+				F.runAutoTrade()
+				if ST.alive then F.refreshAllUI() end
+			end
+			F.checkRankMilestones(F.computeKPIs())
 		end)
 	end
 end
@@ -1781,6 +2704,7 @@ end
 ------------------- BOOT SEQUENCE (UI FIRST, ASYNC DATA) -------------------
 F.loadConfig()
 F.loadMemory()
+F.loadPaper()
 _G.__FlopAIStandaloneCleanup = F.cleanup
 
 local okBuild, errBuild = pcall(F.buildUI)
@@ -1790,36 +2714,43 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] Glassmorphism Terminal loaded successfully!")
-F.notify("FLOP AI Terminal", "UI Glassmorphism aktif! Klik tab 9Router & Discord untuk setup.", 4)
+print("[FlopAI] Sultan Hunter v3 Glassmorphism Terminal loaded successfully!")
+F.notify("FLOP Sultan Hunter v3", "Terminal aktif! Cek tab Sultan Hunter & Auto Rules.", 4)
 
 task.spawn(function()
 	F.initGameRefs()
+	F.setupReconnectHooks()
+	if C.autoRunReconnect then F.armAutoReconnect(false) end
 
 	ST.conns[#ST.conns + 1] = S.ReplicatedStorage:GetAttributeChangedSignal("FlopJam"):Connect(function() F.onMarketTick(true) end)
 	ST.conns[#ST.conns + 1] = S.ReplicatedStorage:GetAttributeChangedSignal("FlopHarga"):Connect(function() F.onMarketTick(false) end)
 	ST.conns[#ST.conns + 1] = S.ReplicatedStorage:GetAttributeChangedSignal("FlopBerita"):Connect(function()
 		F.readMarketSnapshot()
 		F.evaluateAll(false)
-		if C.webhookOnNews and #ST.beritaList > 0 then
+		if #ST.beritaList > 0 then
 			local top = ST.beritaList[1]
 			local sig = tostring(top.id) .. ":" .. tostring(top.n)
-			if sig ~= ST.lastNewsSig and math.abs(tonumber(top.p) or 0) >= 8 then
+			if sig ~= ST.lastNewsSig then
 				ST.lastNewsSig = sig
-				local alasan = ST.BeritaData and ST.BeritaData.alasan and ST.BeritaData.alasan(top) or ""
-				local up = (top.a or 0) > 0
-				task.spawn(F.sendDiscord, ("BERITA PASAR: %s %s%.1f%%"):format(tostring(top.id), up and "+" or "-", math.abs(top.p or 0)), alasan, up and 3066993 or 15158332)
+				task.spawn(F.handleNewsShock, top)
 			end
 		end
 		if ST.alive then F.refreshAllUI() end
 	end)
 	if ST.PeringkatTrader then
-		ST.conns[#ST.conns + 1] = ST.PeringkatTrader.Changed:Connect(function() if ST.alive then F.refreshRiwayatAndSultan() end end)
+		ST.conns[#ST.conns + 1] = ST.PeringkatTrader.Changed:Connect(function()
+			if ST.alive then
+				local kpi = F.computeKPIs()
+				F.checkRankMilestones(kpi)
+				F.refreshSultanPage(kpi)
+				F.refreshRiwayatAndSultan()
+			end
+		end)
 	end
 
 	F.refreshAkun()
 	F.onMarketTick(false)
-	F.pushLog("Terminal siap. Webhook Trading Notifier aktif.")
+	F.pushLog("Sultan Hunter v3 siap. Auto-Reconnect: " .. (ST.reconnectArmed and "ARMED" or "OFF"))
 	if ST.alive then F.refreshAllUI() end
 
 	while ST.alive do
@@ -1827,7 +2758,7 @@ task.spawn(function()
 		if not ST.alive then break end
 		local sisa = F.getSisaDetik()
 		tw(UI.tickBarFill, 0.35, { Size = UDim2.fromScale(math.clamp(sisa / 60, 0, 1), 1) })
-		UI.subTitleLbl.Text = ("Tick #%d • Harga baru %02ds • AI: %s"):format(ST.currentJam, sisa, ST.activeModelStr)
-		UI.dockLabel.Text   = ("FLOP AI • %02ds"):format(sisa)
+		UI.subTitleLbl.Text = ("Tick #%d • %02ds • Mode: %s • AI: %s"):format(ST.currentJam, sisa, C.brainMode:upper(), ST.activeModelStr)
+		UI.dockLabel.Text   = ("%s • %02ds"):format(C.paperTrade and "PAPER" or "SULTAN", sisa)
 	end
 end)
