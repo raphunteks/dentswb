@@ -1,9 +1,9 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v6.4 — PURE FLOP PHYSICS + AUTO NGAMEN PLAYLIST & PAPAN SKOR)
---  Glassmorphism FLOP Trading Terminal (5 Tab: Pasar, Auto-Trade, Auto Ngamen, Dompet, Pengaturan)
---  + Auto Ngamen v6.4 (Playlist Lagu, Papan Skor Top 10 Tiap Lagu, Akurasi Custom 34-100%, Anti-Hide UI):
---    Playlist multi-lagu (Urut/Loop) + Papan Skor real-time Peringkat.Lagu / PeringkatMusim.Lagu + Rekor & gap #1/#10
---    + Custom % Akurasi Timing (Quick 100% Native SS & 92% Pro + Input Manual) + Anti-Hide UI (whitelist matikanHud)
+--  FlopTradingAI_Standalone.lua (v7.0 — AXAHUB ALL-IN-ONE WEB NAVBAR + BLUE-CYAN LIGHT/DARK THEME)
+--  Modern Website-Style 12-Tab + Sub-Tab Terminal (Blue-Cyan Soft Dark & Soft Light + Font Selector)
+--  + 12 Tab Lengkap & 100% Sinkron Dump Resmi:
+--    FLOP (Pasar/Auto-Trade/Dompet) | NGAMEN | BADUT | SEMIR | AMPLOP | KARIER | MISI | RONGSOK
+--    | BUFF TAS & UPGRADE | GELAS BOLA | REBIRTH & BUFF | PENGATURAN (Tema & Font + Sistem)
 --  + Pure FLOP Physics Audit & Edge Sizing v6.0: Tombol "Analisa Fisika FLOP" instan (0ms,
 --    non-AI) sejajar Tanya AI 9Router + Alokasi % terukur dari Skor Fisika FLOP (0..100)
 --    + Fee Pulang-Pergi 0.6% (0.3% beli + 0.3% jual) + Anti-Churn Pasca-Jual + Cap Ekuitas Ketat
@@ -118,14 +118,48 @@ local C = {
 	ngamenAccuracyPct  = 100,           -- Target akurasi timing 34..100% (Quick 100% / 92% atau ketik manual!)
 	ngamenSlider       = true,          -- Auto-track Slider (bitstring penuh) & Spinner (putaran bonus)
 	autoNgamenGuiTap   = true,          -- Auto-Mulai ngamen + Auto-Playlist/Replay lagu Osu
-	ngamenKeepGui      = true,          -- Anti-Hide UI: cegah NgamenOsuUI menyembunyikan terminal/dock kita!
+	ngamenKeepGui      = true,          -- Anti-Hide UI: cegah NgamenOsuUI/BadutUI menyembunyikan terminal/dock kita!
 	ngamenPlaylistMode = "urut",        -- "urut" (putar bergantian semua lagu terpilih) | "loop" (ulang 1 lagu)
 	ngamenPlaylist     = {},            -- Daftar ID lagu pilihan user untuk auto-playlist
 	ngamenBoardMode    = "semua",       -- "semua" (Peringkat.Lagu) | "musim" (PeringkatMusim.Lagu)
 
-	-- Visual
-	glassBlur         = 8,
-	glassAlpha        = 0.14,
+	-- Auto Badut v7.0 (5-Lane Native Bot + Whammy + Auto HEBOH x2 + Mode Gampang + Playlist + Top 10 Ahli)
+	autoBadut          = false,
+	badutAutoHeboh     = true,
+	badutAutoWhammy    = true,
+	badutAutoStart     = true,
+	badutPlaylistMode  = "urut",
+	badutPlaylist      = {},
+
+	-- Auto Semir v7.0 (3-Tahap Native Sempurna: Sikat -> Oles Zona Hijau -> Gosok 5 tap/dtk = 3 Bintang)
+	autoSemir          = false,
+	semirAutoMulai     = true,
+
+	-- Auto Amplop Event (Admin Abuse Magnet — prioritas AMPLOP JUMBO)
+	autoAmplop         = false,
+	amplopReturnPos    = true,
+
+	-- Auto Karier & Auto Klaim Misi
+	autoKlaimKarier    = false,
+	autoKlaimMisi      = false,
+
+	-- Auto Mulung Rongsok (+ Setor Cak Pul)
+	autoRongsok        = false,
+	rongsokAutoSetor   = true,
+
+	-- Auto Buff Tas (Amplop Aktif & Jimat) + Auto Upgrade Skill Tree
+	autoBuffAmplop     = false,
+	autoUpgrade        = false,
+
+	-- Auto Gelas Bola (Suika Merge AI di HP)
+	autoGelasBola      = false,
+	gelasAutoLanjut    = true,
+
+	-- Visual, Tema & Font v7.0
+	uiTheme            = "dark",        -- "dark" (Blue-Cyan Soft Dark) | "light" (Blue-Cyan Soft Light)
+	uiFont             = "fredoka",     -- "fredoka" | "gotham" | "nunito" | "ubuntu" | "source" | "code"
+	glassBlur          = 8,
+	glassAlpha         = 0.12,
 }
 
 local STYLES = {
@@ -178,22 +212,56 @@ local ASSET_COLORS = {
 	USD  = Color3.fromRGB(120, 210, 140),
 }
 
-local T = {
-	BgDeep   = Color3.fromRGB(11, 14, 24),
-	Glass    = Color3.fromRGB(20, 25, 42),
-	Card     = Color3.fromRGB(28, 35, 58),
-	CardSoft = Color3.fromRGB(36, 44, 72),
-	Stroke   = Color3.fromRGB(150, 175, 255),
-	Text     = Color3.fromRGB(242, 246, 255),
-	Muted    = Color3.fromRGB(154, 166, 200),
-	Lime     = Color3.fromRGB(186, 248, 86),
-	Cyan     = Color3.fromRGB(72, 212, 255),
-	Green    = Color3.fromRGB(46, 218, 128),
-	Red      = Color3.fromRGB(246, 84, 96),
-	Amber    = Color3.fromRGB(252, 194, 68),
-	Purple   = Color3.fromRGB(168, 130, 255),
-	Ink      = Color3.fromRGB(14, 18, 30),
+local THEMES = {
+	dark = {
+		BgDeep   = Color3.fromRGB(10, 17, 30),
+		Glass    = Color3.fromRGB(15, 25, 44),
+		Card     = Color3.fromRGB(21, 34, 58),
+		CardSoft = Color3.fromRGB(29, 46, 76),
+		Stroke   = Color3.fromRGB(72, 185, 245),
+		Text     = Color3.fromRGB(240, 248, 255),
+		Muted    = Color3.fromRGB(148, 176, 212),
+		Lime     = Color3.fromRGB(56, 206, 250),   -- Blue-Cyan Soft Dark accent
+		Cyan     = Color3.fromRGB(112, 224, 255),
+		Green    = Color3.fromRGB(52, 211, 153),
+		Red      = Color3.fromRGB(248, 113, 113),
+		Amber    = Color3.fromRGB(251, 191, 36),
+		Purple   = Color3.fromRGB(167, 139, 250),
+		Ink      = Color3.fromRGB(9, 18, 32),      -- Kontras tinggi di atas tombol aksen terang
+		CodeBg   = Color3.fromRGB(14, 24, 42),
+		CodeText = Color3.fromRGB(196, 232, 255),
+	},
+	light = {
+		BgDeep   = Color3.fromRGB(230, 244, 253),  -- Blue-Cyan Soft Light
+		Glass    = Color3.fromRGB(242, 249, 255),
+		Card     = Color3.fromRGB(255, 255, 255),
+		CardSoft = Color3.fromRGB(214, 236, 251),
+		Stroke   = Color3.fromRGB(110, 185, 232),
+		Text     = Color3.fromRGB(14, 30, 54),     -- Navy gelap (kontras >12:1, anti tertimbun!)
+		Muted    = Color3.fromRGB(58, 88, 122),    -- Slate biru gelap (kontras >6:1)
+		Lime     = Color3.fromRGB(2, 110, 174),    -- Ocean Blue-Cyan (kontras 5.58:1 dengan Ink putih!)
+		Cyan     = Color3.fromRGB(3, 105, 161),
+		Green    = Color3.fromRGB(5, 150, 105),
+		Red      = Color3.fromRGB(220, 38, 38),
+		Amber    = Color3.fromRGB(180, 83, 9),
+		Purple   = Color3.fromRGB(109, 40, 217),
+		Ink      = Color3.fromRGB(255, 255, 255),  -- Putih bersih di atas tombol ocean-cyan
+		CodeBg   = Color3.fromRGB(222, 239, 252),
+		CodeText = Color3.fromRGB(16, 42, 74),
+	},
 }
+
+local FONT_PRESETS = {
+	fredoka = { label = "Fredoka",  bold = Enum.Font.FredokaOne,     regular = Enum.Font.Nunito,       mono = Enum.Font.Code },
+	gotham  = { label = "Gotham",   bold = Enum.Font.GothamBlack,    regular = Enum.Font.Gotham,       mono = Enum.Font.Code },
+	nunito  = { label = "Nunito",   bold = Enum.Font.Nunito,         regular = Enum.Font.Nunito,       mono = Enum.Font.Code },
+	ubuntu  = { label = "Ubuntu",   bold = Enum.Font.Ubuntu,         regular = Enum.Font.Ubuntu,       mono = Enum.Font.Code },
+	source  = { label = "Source",   bold = Enum.Font.SourceSansBold, regular = Enum.Font.SourceSans,   mono = Enum.Font.Code },
+	code    = { label = "Mono Pro", bold = Enum.Font.RobotoMono,     regular = Enum.Font.RobotoMono,   mono = Enum.Font.RobotoMono },
+}
+
+local T = {}
+for k, v in pairs(THEMES.dark) do T[k] = v end
 
 local ST = {
 	alive            = true,
@@ -285,6 +353,49 @@ local ST = {
 		status = "MATI (aktifkan switch di kiri)",
 		logs = {}, lastUiRefresh = 0, lastSongUiRefresh = 0,
 	},
+	badut            = {
+		remote = nil, data = nil, peta = nil, session = nil,
+		hebohFn = nil, gampangFn = nil, gampangBtn = nil,
+		selectedSongId = nil, lastSongId = nil, playlistCursor = 1,
+		lastScan = 0, lastGampangBeat = -1, lastAutoAction = 0, hasilAt = 0,
+		hebohCount = 0, gampangHits = 0,
+		status = "MATI", logs = {}, lastUiRefresh = 0, lastListRefresh = 0,
+	},
+	semir            = {
+		remote = nil, data = nil, stateTbl = nil, sikatFn = nil, tahanFn = nil, gosokFn = nil,
+		lastScan = 0, lastMulai = 0, lastStep = 0, sikatSide = -1, tahanStart = 0,
+		doneCount = 0, status = "MATI", logs = {}, lastUiRefresh = 0,
+	},
+	amplop           = {
+		collected = 0, jumbo = 0, lastStep = 0, savedCF = nil,
+		status = "MATI", logs = {}, lastUiRefresh = 0,
+	},
+	karier           = {
+		remote = nil, data = nil, claimed = 0, lastCheck = 0,
+		status = "Siap", logs = {}, lastUiRefresh = 0,
+	},
+	misi             = {
+		remote = nil, snap = nil, claimed = 0, lastCheck = 0, busy = false,
+		status = "Siap", logs = {}, lastUiRefresh = 0,
+	},
+	rongsok          = {
+		data = nil, picked = 0, setors = 0, lastStep = 0,
+		status = "MATI", logs = {}, lastUiRefresh = 0,
+	},
+	tas              = {
+		remote = nil, upgRemote = nil, upgData = nil, amplopUsed = 0, upgBought = 0,
+		lastCheck = 0, busy = false, status = "Siap", logs = {}, lastUiRefresh = 0,
+	},
+	gelas            = {
+		remote = nil, appDropFn = nil, appState = nil, appXUpIdx = nil, appHoldUpIdx = nil,
+		appModeUpIdx = nil, drops = 0, lastScan = 0, lastDrop = 0,
+		status = "MATI", logs = {}, lastUiRefresh = 0,
+	},
+	rebirth          = {
+		cfgMod = nil, status = "Siap", lastUiRefresh = 0,
+	},
+	activeMainTab    = "flop",
+	activeSubTab     = "auto",
 	entryTickById    = {},
 	entryRegimeById  = {},
 	peakPnlById      = {},
@@ -323,18 +434,26 @@ for _, a in ipairs(ST.ASET_LIST) do
 end
 
 local UI = {
-	navBtns    = {},
-	pages      = {},
-	filterBtns = {},
-	sortBtns   = {},
-	brainBtns  = {},
-	styleBtns  = {},
-	groupBtns  = {},
-	sizeBtns   = {},
-	ngamenModeBtns    = {},
-	ngamenSongRows    = {},
-	ngamenBoardRows   = {},
-	ngamenBoardBtns   = {},
+	navBtns          = {},
+	mainNavBtns      = {},
+	subNavBtns       = {},
+	pages            = {},
+	themeNodes       = {},
+	fontNodes        = {},
+	themeBtns        = {},
+	fontBtns         = {},
+	filterBtns       = {},
+	sortBtns         = {},
+	brainBtns        = {},
+	styleBtns        = {},
+	groupBtns        = {},
+	sizeBtns         = {},
+	ngamenModeBtns   = {},
+	ngamenSongRows   = {},
+	ngamenBoardRows  = {},
+	ngamenBoardBtns  = {},
+	badutSongRows    = {},
+	badutBoardRows   = {},
 	numBoxes         = {},
 	rpBoxes          = {},
 	toggles          = {},
@@ -577,18 +696,32 @@ function F.loadConfig()
 		if #cleanM > 0 then C.models = cleanM end
 	end
 
-	for _, k in ipairs({ "webhookEnabled", "webhookOnTrade", "webhookOnRank", "webMonitorEnabled", "autoRunReconnect", "autoRejoinOnError", "autoExecEnabled", "autoTrade", "paperTrade", "autoTopUp", "autoRotateStale", "noSellAtLoss", "allowDca", "autoNgamen", "ngamenSlider", "autoNgamenGuiTap", "ngamenKeepGui" }) do
+	for _, k in ipairs({
+		"webhookEnabled", "webhookOnTrade", "webhookOnRank", "webMonitorEnabled",
+		"autoRunReconnect", "autoRejoinOnError", "autoExecEnabled", "autoTrade", "paperTrade",
+		"autoTopUp", "autoRotateStale", "noSellAtLoss", "allowDca",
+		"autoNgamen", "ngamenSlider", "autoNgamenGuiTap", "ngamenKeepGui",
+		"autoBadut", "badutAutoHeboh", "badutAutoWhammy", "badutAutoStart",
+		"autoSemir", "semirAutoMulai", "autoAmplop", "amplopReturnPos",
+		"autoKlaimKarier", "autoKlaimMisi", "autoRongsok", "rongsokAutoSetor",
+		"autoBuffAmplop", "autoUpgrade", "autoGelasBola", "gelasAutoLanjut",
+	}) do
 		if type(sv[k]) == "boolean" then C[k] = sv[k] end
 	end
+	if sv.uiTheme == "dark" or sv.uiTheme == "light" then C.uiTheme = sv.uiTheme end
+	if type(sv.uiFont) == "string" and FONT_PRESETS[sv.uiFont] then C.uiFont = sv.uiFont end
 	if sv.ngamenPlaylistMode == "urut" or sv.ngamenPlaylistMode == "loop" then C.ngamenPlaylistMode = sv.ngamenPlaylistMode end
 	if sv.ngamenBoardMode == "semua" or sv.ngamenBoardMode == "musim" then C.ngamenBoardMode = sv.ngamenBoardMode end
-	if type(sv.ngamenPlaylist) == "table" then
-		local pl = {}
-		for _, sid in ipairs(sv.ngamenPlaylist) do
-			local n = tonumber(sid)
-			if n then table.insert(pl, n) end
+	if sv.badutPlaylistMode == "urut" or sv.badutPlaylistMode == "loop" then C.badutPlaylistMode = sv.badutPlaylistMode end
+	for _, plKey in ipairs({ "ngamenPlaylist", "badutPlaylist" }) do
+		if type(sv[plKey]) == "table" then
+			local pl = {}
+			for _, sid in ipairs(sv[plKey]) do
+				local n = tonumber(sid)
+				if n then table.insert(pl, n) end
+			end
+			C[plKey] = pl
 		end
-		C.ngamenPlaylist = pl
 	end
 	local bounds = {
 		reportIntervalMin = { 0, 120 }, webSyncIntervalSec = { 20, 120 }, paperStartRp = { 1000, 1e16 },
@@ -601,6 +734,9 @@ function F.loadConfig()
 		if type(sv[k]) == "number" then C[k] = math.clamp(sv[k], b[1], b[2]) end
 	end
 	C.ngamenMode = (C.ngamenAccuracyPct >= 99.95) and "perfect" or "natural"
+	-- Sinkronkan palet awal T sesuai C.uiTheme sebelum UI dibangun!
+	local pal = THEMES[C.uiTheme] or THEMES.dark
+	for tk, tv in pairs(pal) do T[tk] = tv end
 end
 
 function F.saveConfig() return F.saveJson(CONFIG_FILE, C) end
@@ -1247,7 +1383,7 @@ function F.pushWebSnapshot()
 		bot = {
 			autoTrade = C.autoTrade, paperTrade = C.paperTrade, noSellAtLoss = C.noSellAtLoss,
 			stylePreset = C.stylePreset, sisaDetik = F.getSisaDetik(), currentJam = ST.currentJam,
-			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v6.4",
+			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v7.0",
 		},
 		holdings = holdings, market = market, history = history, news = news, sultanBoard = sultan,
 		hermes = {
@@ -3653,29 +3789,24 @@ function F.bindOsuEngine(force)
 	return false
 end
 
--- Anti-Hide UI saat Ngamen berlangsung: whitelist ScreenGui kita di tabel v_u_28 milik NgamenOsuUI + DisplayOrder tinggi
+-- Anti-Hide UI saat Ngamen Osu maupun Badut berlangsung: whitelist ScreenGui kita di tabel v_u_28 (Osu) & v_u_65 (Badut)
 function F.protectGuiFromOsu()
 	local ng = ST.ngamen
 	if not UI.gui or not UI.gui.Parent then return false end
 	pcall(function() UI.gui.DisplayOrder = 100 end)
-	if not ng.hudWhitelistTbl then
-		local getgcFn = (type(getgc) == "function") and getgc or nil
-		if getgcFn then
-			local okG, objs = pcall(getgcFn, true)
-			if okG and type(objs) == "table" then
-				for i = 1, #objs do
-					local t = objs[i]
-					if type(t) == "table" and rawget(t, "NgamenOsuGui") == true and rawget(t, "IntroGui") == true then
-						ng.hudWhitelistTbl = t
-						break
-					end
+	local getgcFn = (type(getgc) == "function") and getgc or nil
+	if getgcFn then
+		local okG, objs = pcall(getgcFn, true)
+		if okG and type(objs) == "table" then
+			for i = 1, #objs do
+				local t = objs[i]
+				if type(t) == "table" and rawget(t, "IntroGui") == true and (rawget(t, "NgamenOsuGui") == true or rawget(t, "BadutGui") == true) then
+					t[UI.gui.Name] = C.ngamenKeepGui and true or nil
+					ng.hudWhitelistTbl = t
+					ng.guiWhitelisted = C.ngamenKeepGui == true
 				end
 			end
 		end
-	end
-	if ng.hudWhitelistTbl then
-		ng.hudWhitelistTbl[UI.gui.Name] = C.ngamenKeepGui and true or nil
-		ng.guiWhitelisted = C.ngamenKeepGui == true
 	end
 	if C.ngamenKeepGui and not UI.gui.Enabled then
 		pcall(function() UI.gui.Enabled = true end)
@@ -4298,16 +4429,931 @@ function F.stepAutoNgamen()
 
 	ng.status = ("CUSTOM %.0f%%: %s (Skor %s • x%d)"):format(
 		targetAcc, tostring(st.l and st.l.judul or "Lagu"), F.formatScoreDot(tonumber(st.skor) or 0), tonumber(st.combo) or 0)
-	if ST.activePage == "ngamen" and (now - ng.lastUiRefresh) >= 0.25 then
+	if (ST.activePage == "ngamen" or ST.activePage == "ngamen_list") and (now - ng.lastUiRefresh) >= 0.25 then
 		ng.lastUiRefresh = now
 		pcall(F.renderNgamenTab)
 	end
 end
 
-------------------- UI HELPERS -------------------
+------------------- AXAHUB v7.0 ALL-IN-ONE ENGINES (BADUT, SEMIR, AMPLOP, KARIER, MISI, RONGSOK, TAS, GELAS BOLA, REBIRTH) -------------------
+function F.pushModLog(modTbl, msg, lblObj)
+	local line = ("[%s] %s"):format(os.date("%H:%M:%S"), tostring(msg))
+	table.insert(modTbl.logs, 1, line)
+	while #modTbl.logs > 18 do table.remove(modTbl.logs) end
+	if lblObj and lblObj.Parent then
+		lblObj.Text = table.concat(modTbl.logs, "\n", 1, math.min(9, #modTbl.logs))
+	end
+end
+
+local function getModuleCached(tbl, field, modName)
+	if tbl[field] then return tbl[field] end
+	local mod = S.ReplicatedStorage:FindFirstChild(modName)
+	if mod and mod:IsA("ModuleScript") then
+		local ok, data = pcall(require, mod)
+		if ok and type(data) == "table" then tbl[field] = data end
+	end
+	return tbl[field]
+end
+
+local function getRemoteCached(tbl, field, remName)
+	if tbl[field] and tbl[field].Parent then return tbl[field] end
+	local rf = S.ReplicatedStorage:FindFirstChild("Remotes")
+	local r = rf and rf:FindFirstChild(remName)
+	if r then tbl[field] = r end
+	return r
+end
+
+-- === 1. AUTO BADUT ENGINE (Native jalanBot + Auto HEBOH x2 + Auto Whammy + Mode Gampang + Playlist + Top 10 Ahli) ===
+function F.getBadutSongList()
+	local peta = getModuleCached(ST.badut, "peta", "BadutPeta")
+	local data = getModuleCached(ST.badut, "data", "BadutData")
+	if peta and type(peta.LAGU) == "table" then
+		if data and type(data.daftarLagu) == "function" then
+			local ok, list = pcall(data.daftarLagu, peta.LAGU)
+			if ok and type(list) == "table" and #list > 0 then return list end
+		end
+		return peta.LAGU
+	end
+	return {}
+end
+
+function F.getMyBadutRecord(songId)
+	if not songId or not S.LocalPlayer then return nil end
+	local raw = S.LocalPlayer:GetAttribute("BadutRekor")
+	if type(raw) ~= "string" or raw == "" then return nil end
+	local ok, dec = pcall(function() return S.HttpService:JSONDecode(raw) end)
+	if not ok or type(dec) ~= "table" then return nil end
+	local rec = dec["Ahli_" .. tostring(songId)]
+	if type(rec) == "table" then return tonumber(rec.s) end
+	return nil
+end
+
+function F.readBadutLeaderboard(songId)
+	local entries, myRank = {}, nil
+	if not songId then return entries, nil end
+	local folder = nil
+	pcall(function()
+		local pr = S.ReplicatedStorage:FindFirstChild("Peringkat")
+		folder = pr and pr:FindFirstChild("Badut")
+	end)
+	local sv = folder and folder:FindFirstChild(tostring(songId))
+	if sv and sv:IsA("StringValue") and type(sv.Value) == "string" and sv.Value ~= "" then
+		local ok, dec = pcall(function() return S.HttpService:JSONDecode(sv.Value) end)
+		if ok and type(dec) == "table" then
+			entries = dec
+			local myUid = S.LocalPlayer and S.LocalPlayer.UserId
+			for i, e in ipairs(entries) do
+				if type(e) == "table" and tonumber(e.id) == myUid then myRank = i; break end
+			end
+		end
+	end
+	return entries, myRank
+end
+
+function F.isBadutSongInPlaylist(songId)
+	local idNum = tonumber(songId)
+	if not idNum or type(C.badutPlaylist) ~= "table" then return false end
+	for _, v in ipairs(C.badutPlaylist) do if tonumber(v) == idNum then return true end end
+	return false
+end
+
+function F.toggleBadutPlaylist(songId)
+	local idNum = tonumber(songId)
+	if not idNum then return false end
+	if type(C.badutPlaylist) ~= "table" then C.badutPlaylist = {} end
+	for i, v in ipairs(C.badutPlaylist) do
+		if tonumber(v) == idNum then table.remove(C.badutPlaylist, i); F.saveConfig(); return false end
+	end
+	table.insert(C.badutPlaylist, idNum); F.saveConfig(); return true
+end
+
+local function pickBadutSongId(advance)
+	local bd = ST.badut
+	local hasBb = S.LocalPlayer and S.LocalPlayer:GetAttribute("Boombox") == true
+	local songs = F.getBadutSongList()
+	local byId = {}
+	for _, s in ipairs(songs) do if s and s.id then byId[tonumber(s.id)] = s end end
+	local function allowed(id)
+		local s = byId[tonumber(id)]
+		return s ~= nil and ((s.boombox ~= true) or hasBb)
+	end
+	local q = {}
+	if type(C.badutPlaylist) == "table" then
+		for _, sid in ipairs(C.badutPlaylist) do if allowed(sid) then table.insert(q, tonumber(sid)) end end
+	end
+	if C.badutPlaylistMode == "loop" then
+		if bd.selectedSongId and allowed(bd.selectedSongId) then return bd.selectedSongId end
+		if #q > 0 then return q[1] end
+	elseif #q > 0 then
+		if advance then bd.playlistCursor = (bd.playlistCursor % #q) + 1
+		elseif bd.playlistCursor < 1 or bd.playlistCursor > #q then bd.playlistCursor = 1 end
+		return q[bd.playlistCursor]
+	end
+	if bd.selectedSongId and allowed(bd.selectedSongId) then return bd.selectedSongId end
+	if bd.lastSongId and allowed(bd.lastSongId) then return bd.lastSongId end
+	for _, s in ipairs(songs) do if allowed(s.id) then return tonumber(s.id) end end
+	return nil
+end
+
+function F.playBadutSongNow(songId)
+	local sid = tonumber(songId)
+	if not sid then return false end
+	local rem = getRemoteCached(ST.badut, "remote", "Badut")
+	if not rem then F.notify("Auto Badut", "Remotes.Badut belum ditemukan!", 3); return false end
+	ST.badut.selectedSongId = sid
+	ST.badut.lastSongId = sid
+	task.spawn(function()
+		local lp = S.LocalPlayer
+		local char = lp and lp.Character
+		if lp and lp:GetAttribute("KerjaPilih") ~= "Badut" then
+			local kr = getRemoteCached(ST.karier, "remote", "Kerja")
+			if kr then pcall(function() kr:FireServer("pilih", "Badut") end); task.wait(0.35) end
+		end
+		if not (char and char:GetAttribute("Badut")) then
+			pcall(function() rem:FireServer("mulai") end)
+			task.wait(0.75)
+		end
+		pcall(function() rem:FireServer("lagu", sid) end)
+		F.pushModLog(ST.badut, "Memainkan lagu Badut ID " .. tostring(sid), UI.badutLogLbl)
+	end)
+	return true
+end
+
+function F.releaseBadut()
+	local bd = ST.badut
+	if bd.session and type(bd.session) == "table" then
+		pcall(function()
+			bd.session.bot = false
+			bd.session.goyangTahan = false
+		end)
+	end
+end
+
+function F.stepAutoBadut()
+	local bd = ST.badut
+	if not C.autoBadut then F.releaseBadut(); return end
+	local now = os.clock()
+	local lp = S.LocalPlayer
+	local char = lp and lp.Character
+	local rem = getRemoteCached(bd, "remote", "Badut")
+	local data = getModuleCached(bd, "data", "BadutData")
+	local peta = getModuleCached(bd, "peta", "BadutPeta")
+
+	-- 1. Cek sesi aktif Badut Pro (v1082: botK + m + S + daftar)
+	if bd.session and (bd.session.beres == true or type(bd.session.m) ~= "table") then
+		bd.session = nil
+	end
+	if not bd.session and (now - bd.lastScan) >= 0.65 then
+		bd.lastScan = now
+		local getgcFn = (type(getgc) == "function") and getgc or nil
+		if getgcFn then
+			local okG, objs = pcall(getgcFn, true)
+			if okG and type(objs) == "table" then
+				for i = 1, #objs do
+					local t = objs[i]
+					if type(t) == "table" and rawget(t, "beres") ~= true
+						and type(rawget(t, "botK")) == "table" and type(rawget(t, "m")) == "table"
+						and type(rawget(t, "S")) == "table" and type(rawget(t, "daftar")) == "table" then
+						bd.session = t
+						F.protectGuiFromOsu()
+						local lid = rawget(t, "id") or (type(rawget(t, "l")) == "table" and t.l.id)
+						if lid then bd.lastSongId = tonumber(lid) end
+						F.pushModLog(bd, "Terhubung Badut Pro Native Bot (jalanBot)!", UI.badutLogLbl)
+						break
+					end
+				end
+			end
+			if not bd.hebohFn then
+				local getinfoFn = (type(debug) == "table" and type(debug.getinfo) == "function" and debug.getinfo) or nil
+				if getinfoFn then
+					local okF, fns = pcall(getgcFn, false)
+					if okF and type(fns) == "table" then
+						for i = 1, #fns do
+							local fn = fns[i]
+							if type(fn) == "function" then
+								local okI, inf = pcall(getinfoFn, fn)
+								if okI and type(inf) == "table" and inf.name == "nyalakanHeboh" then
+									bd.hebohFn = fn; break
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- 2. Eksekusi Badut Pro Native Bot (jalanBot + Whammy + Auto HEBOH x2)
+	if bd.session then
+		local st = bd.session
+		st.bot = true
+		st.botTelat = 0
+		st.pernahBot = true
+		if C.badutAutoWhammy and type(st.m) == "table" and type(st.m.tahan) == "table" then
+			st.goyangTahan = (#st.m.tahan > 0)
+		end
+		if C.badutAutoHeboh and type(st.S) == "table" and not st.S.gagal and not st.S.aktif then
+			local thr = (data and data.HEBOH and data.HEBOH.nyala) or 0.5
+			if (tonumber(st.S.heboh) or 0) >= thr then
+				local jam = st.bekuT or ((st.jam and (st.jam + (os.clock() - (st.jamOs or os.clock()))) or (workspace:GetServerTimeNow() - (st.mulai or 0))) - (st.geser or 0))
+				if bd.hebohFn then
+					pcall(bd.hebohFn, st, jam)
+				elseif rem and type(st.m) == "table" then
+					pcall(function() rem:FireServer("heboh", st.m.t) end)
+				end
+				bd.hebohCount += 1
+				F.pushModLog(bd, "MODE HEBOH x2 DIAKTIFKAN!", UI.badutLogLbl)
+			end
+		end
+		local sObj = st.S or {}
+		bd.status = ("NATIVE BOT AKTIF • Skor %s • x%d%s"):format(
+			F.formatScoreDot(tonumber(sObj.skor) or 0), tonumber(sObj.combo) or 0, sObj.aktif and " [HEBOH x2]" or "")
+		return
+	end
+
+	-- 3. Badut Mode Gampang (beat-sync sasaranTerdekat / sasaranGampang -> FireServer("joget", idx, 2))
+	local inLagu = char and char:GetAttribute("BadutLagu")
+	local mulaiT = char and char:GetAttribute("BadutMulai")
+	if inLagu and mulaiT and lp and lp:GetAttribute("Set_BadutGampang") == true and data and peta and peta.PER_ID then
+		local lg = peta.PER_ID[tonumber(inLagu)]
+		if lg then
+			local tNow = workspace:GetServerTimeNow() - tonumber(mulaiT)
+			local idx = data.sasaranTerdekat(lg, tNow)
+			local target = data.sasaranGampang(lg, idx)
+			if target >= lg.mulai and target <= data.akhirGampang(lg) and idx > bd.lastGampangBeat then
+				if math.abs(tNow - target) <= 0.045 then
+					bd.lastGampangBeat = idx
+					if rem then pcall(function() rem:FireServer("joget", idx, 2) end) end
+					bd.gampangHits += 1
+					bd.status = ("BADUT GAMPANG PAS #%d (%s)"):format(bd.gampangHits, tostring(lg.judul or inLagu))
+					return
+				end
+			end
+			bd.status = "BADUT GAMPANG SIAGA (" .. tostring(lg.judul or inLagu) .. ")"
+			return
+		end
+	end
+
+	-- 4. Auto Mulai & Auto Playlist Badut (saat di layar Pilih / Hasil)
+	if C.badutAutoStart and rem and (now - bd.lastAutoAction) >= 2.2 then
+		local sedangBadut = char and char:GetAttribute("Badut") ~= nil
+		if not sedangBadut then
+			if lp and lp:GetAttribute("BadutKenal") == true and lp:GetAttribute("KerjaPilih") == "Badut" then
+				bd.lastAutoAction = now
+				pcall(function() rem:FireServer("mulai") end)
+				bd.status = "Auto-Mulai Badut dikirim..."
+				F.pushModLog(bd, "Auto-Mulai Badut", UI.badutLogLbl)
+			else
+				bd.status = "Siaga Badut (pilih kerja Badut / klik KEJAR di Sub-Tab 2)"
+			end
+		elseif not inLagu then
+			local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
+			local bGui = pg and pg:FindFirstChild("BadutGui")
+			if bGui and bGui.Enabled then
+				local pPilih = bGui:FindFirstChild("PanelPilih")
+				local pHasil = bGui:FindFirstChild("PanelHasil")
+				if pHasil and pHasil.Visible then
+					if bd.hasilAt == 0 then bd.hasilAt = now end
+					if (now - bd.hasilAt) >= 2.3 then
+						local sid = pickBadutSongId(true)
+						if sid then
+							bd.lastAutoAction = now; bd.hasilAt = 0; bd.selectedSongId = sid
+							pcall(function() rem:FireServer("lagu", sid) end)
+							bd.status = "Auto-Playlist Badut berikutnya..."
+							F.pushModLog(bd, "Auto-Playlist Badut -> " .. tostring(sid), UI.badutLogLbl)
+						end
+					end
+				elseif pPilih and pPilih.Visible then
+					bd.hasilAt = 0
+					local sid = pickBadutSongId(false)
+					if sid then
+						bd.lastAutoAction = now; bd.selectedSongId = sid
+						pcall(function() rem:FireServer("lagu", sid) end)
+						bd.status = "Auto-Mulai lagu Badut..."
+						F.pushModLog(bd, "Auto-Mulai lagu Badut -> " .. tostring(sid), UI.badutLogLbl)
+					end
+				end
+			end
+		end
+	end
+end
+
+-- === 2. AUTO SEMIR ENGINE (3-Tahap Native Sempurna: Sikat 12x -> Oles Zona Hijau -> Gosok 5.5 tap/dtk = 3 Bintang!) ===
+local function bindSemirButtons()
+	local sm = ST.semir
+	local pg = S.LocalPlayer and S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	local gui = pg and pg:FindFirstChild("SemirGui")
+	local wadah = gui and gui:FindFirstChild("Wadah")
+	local panel = wadah and wadah:FindFirstChild("PanelGosok")
+	if not panel then return nil end
+
+	local getconns = (type(getconnections) == "function") and getconnections or nil
+	local getupFn = (type(debug) == "table" and type(debug.getupvalues) == "function" and debug.getupvalues)
+		or (type(getupvalues) == "function" and getupvalues)
+	if not getconns or not getupFn then return panel end
+
+	local function extractAction(btn, sigName)
+		if not btn then return nil end
+		local okS, sig = pcall(function() return btn[sigName] end)
+		if not okS or not sig then return nil end
+		local okC, conns = pcall(getconns, sig)
+		if not okC or type(conns) ~= "table" then return nil end
+		for _, cn in ipairs(conns) do
+			local okF, fn = pcall(function() return cn.Function end)
+			if okF and type(fn) == "function" then
+				local okU, ups = pcall(getupFn, fn)
+				if okU and type(ups) == "table" then
+					for _, uv in pairs(ups) do
+						if type(uv) == "function" then return uv end
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	if not sm.sikatKiriFn then sm.sikatKiriFn = extractAction(panel:FindFirstChild("TombolKiriN"), "InputBegan") end
+	if not sm.sikatKananFn then sm.sikatKananFn = extractAction(panel:FindFirstChild("TombolKananN"), "InputBegan") end
+	if not sm.tahanStartFn then sm.tahanStartFn = extractAction(panel:FindFirstChild("TombolTahanN"), "InputBegan") end
+	if not sm.tahanEndFn then sm.tahanEndFn = extractAction(panel:FindFirstChild("TombolTahanN"), "InputEnded") end
+	if not sm.gosokFn then sm.gosokFn = extractAction(panel:FindFirstChild("TombolGosokN"), "InputBegan") end
+	return panel
+end
+
+function F.stepAutoSemir()
+	local sm = ST.semir
+	if not C.autoSemir then sm.tahanStart = 0; return end
+	local now = os.clock()
+	local lp = S.LocalPlayer
+	local char = lp and lp.Character
+	local rem = getRemoteCached(sm, "remote", "Semir")
+	local sedangSemir = char and char:GetAttribute("Semir") ~= nil
+	local adaPelanggan = char and char:GetAttribute("Pelanggan") ~= nil
+
+	-- Auto buka lapak semir bila sedang idle
+	if not sedangSemir then
+		sm.tahanStart = 0
+		if C.semirAutoMulai and rem and (now - sm.lastMulai) >= 2.5 then
+			if lp and lp:GetAttribute("SemirKenal") == true then
+				if lp:GetAttribute("KerjaPilih") ~= "Semir" then
+					local kr = getRemoteCached(ST.karier, "remote", "Kerja")
+					if kr then pcall(function() kr:FireServer("pilih", "Semir") end) end
+				end
+				sm.lastMulai = now
+				pcall(function() rem:FireServer("mulai") end)
+				sm.status = "Auto-Buka Lapak Semir..."
+				F.pushModLog(sm, "Auto-Mulai Semir dikirim", UI.semirLogLbl)
+			else
+				sm.status = "Semir belum terbuka (butuh kenalan Bang Kilap di Terminal)"
+			end
+		else
+			sm.status = "Menunggu mulai nyemir..."
+		end
+		return
+	end
+
+	if not adaPelanggan then
+		sm.tahanStart = 0
+		sm.status = "Lapak terbuka • Menunggu pelanggan datang..."
+		return
+	end
+
+	local panel = bindSemirButtons()
+	if not panel or not panel.Visible then
+		sm.status = "Pelanggan tiba • Menyiapkan PanelGosok..."
+		return
+	end
+
+	local bKiri  = panel:FindFirstChild("TombolKiriN")
+	local bKanan = panel:FindFirstChild("TombolKananN")
+	local bTahan = panel:FindFirstChild("TombolTahanN")
+	local bGosok = panel:FindFirstChild("TombolGosokN")
+
+	-- Tahap 1: Sikat Lumpur (12 ayunan kiri-kanan bergantian, 0.11d -> ~1.3d <= 2.6d = MANTAP!)
+	if bKiri and bKiri.Visible and bKanan and bKanan.Visible then
+		sm.tahanStart = 0
+		if (now - sm.lastStep) >= 0.11 then
+			sm.lastStep = now
+			sm.sikatSide = -sm.sikatSide
+			local fn = (sm.sikatSide < 0) and sm.sikatKiriFn or sm.sikatKananFn
+			if fn then pcall(fn) end
+			sm.status = "Tahap 1/3: Sikat Lumpur (Kiri-Kanan Presisi)..."
+		end
+	-- Tahap 2: Oles Semir (tahan lalu lepas tepat 1.15d = 0.767 di tengah zona hijau 0.68..0.86 = MANTAP!)
+	elseif bTahan and bTahan.Visible then
+		if sm.tahanStart == 0 then
+			sm.tahanStart = now
+			if sm.tahanStartFn then pcall(sm.tahanStartFn) end
+			sm.status = "Tahap 2/3: Oles Semir (menahan menuju zona hijau)..."
+		elseif (now - sm.tahanStart) >= 1.15 then
+			sm.tahanStart = 0
+			if sm.tahanEndFn then pcall(sm.tahanEndFn) end
+			sm.status = "Tahap 2/3: Lepas tepat zona hijau (MANTAP!)..."
+		end
+	-- Tahap 3: Gosok Kinclong (ketuk 5.5 tap/dtk -> jarum stabil di tengah zona hijau 3.2..7.5 = MANTAP!)
+	elseif bGosok and bGosok.Visible then
+		sm.tahanStart = 0
+		if (now - sm.lastStep) >= 0.18 then
+			sm.lastStep = now
+			if sm.gosokFn then pcall(sm.gosokFn) end
+			sm.status = "Tahap 3/3: Gosok Kinclong 5.5 tap/dtk (3 Bintang!)..."
+		end
+	else
+		if sm.tahanStart ~= -1 then
+			sm.tahanStart = -1
+			sm.doneCount += 1
+			F.pushModLog(sm, ("Pelanggan #%d selesai — KINCLONG 3 Bintang!"):format(sm.doneCount), UI.semirLogLbl)
+		end
+		sm.status = ("Pelanggan #%d selesai! Menunggu pelanggan berikutnya..."):format(sm.doneCount)
+	end
+end
+
+-- === 3. AUTO AMPLOP EVENT (Admin Abuse Magnet — prioritas AMPLOP JUMBO!) ===
+function F.stepAutoAmplop()
+	local am = ST.amplop
+	if not C.autoAmplop then return end
+	local now = os.clock()
+	if (now - am.lastStep) < 0.25 then return end
+	am.lastStep = now
+
+	local okCS, cs = pcall(function() return game:GetService("CollectionService") end)
+	if not okCS or not cs then return end
+	local okT, list = pcall(function() return cs:GetTagged("AmplopAbuse") end)
+	if not okT or type(list) ~= "table" then return end
+
+	local char = S.LocalPlayer and S.LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+
+	local best, bestJumbo, bestDist = nil, false, math.huge
+	for _, part in ipairs(list) do
+		if part and part.Parent and part:IsA("BasePart") then
+			local isJumbo = part:GetAttribute("Jumbo") == true
+			local d = (part.Position - hrp.Position).Magnitude
+			if (isJumbo and not bestJumbo) or (isJumbo == bestJumbo and d < bestDist) then
+				best = part; bestJumbo = isJumbo; bestDist = d
+			end
+		end
+	end
+
+	if best then
+		if not am.savedCF and C.amplopReturnPos then am.savedCF = hrp.CFrame end
+		local ft = (type(firetouchinterest) == "function") and firetouchinterest or nil
+		if ft then
+			pcall(ft, hrp, best, 0)
+			pcall(ft, hrp, best, 1)
+		end
+		pcall(function() hrp.CFrame = CFrame.new(best.Position + Vector3.new(0, 1.5, 0)) end)
+		am.collected += 1
+		if bestJumbo then am.jumbo += 1 end
+		am.status = ("MENYEDOT %s (%d total, %d Jumbo)"):format(bestJumbo and "AMPLOP JUMBO!" or "Amplop", am.collected, am.jumbo)
+		F.pushModLog(am, ("Ambil %s (jarak %.0fm)"):format(bestJumbo and "AMPLOP JUMBO!" or "Amplop", bestDist), UI.amplopLogLbl)
+	else
+		if am.savedCF and C.amplopReturnPos then
+			pcall(function() hrp.CFrame = am.savedCF end)
+			am.savedCF = nil
+		end
+		am.status = ("Siaga Event Admin Abuse (%d diambil, %d Jumbo)"):format(am.collected, am.jumbo)
+	end
+end
+
+-- === 4. AUTO KARIER MANAGER (+ Klaim Hadiah LV 2-20) ===
+function F.switchJobNow(jobId)
+	local kr = getRemoteCached(ST.karier, "remote", "Kerja")
+	if not kr then F.notify("Karier", "Remotes.Kerja tidak ditemukan!", 3); return false end
+	pcall(function() kr:FireServer("pilih", jobId) end)
+	ST.karier.status = "Pindah pekerjaan -> " .. tostring(jobId)
+	F.pushModLog(ST.karier, "Pindah karier -> " .. tostring(jobId), UI.karierLogLbl)
+	return true
+end
+
+function F.claimAllKarierRewards(manual)
+	local k = ST.karier
+	local kr = getRemoteCached(k, "remote", "Kerja")
+	local kd = getModuleCached(k, "data", "KerjaData")
+	local lp = S.LocalPlayer
+	if not kr or not kd or not lp then return 0 end
+
+	local claimedMap = {}
+	local rawK = lp:GetAttribute("KerjaKlaim")
+	if type(rawK) == "string" and rawK ~= "" then
+		local ok, dec = pcall(function() return S.HttpService:JSONDecode(rawK) end)
+		if ok and type(dec) == "table" then claimedMap = dec end
+	end
+
+	local sent = 0
+	for _, job in ipairs(kd.PILIHAN or { "Pengemis", "Pengamen", "Semir", "Badut" }) do
+		local lv = tonumber(lp:GetAttribute("KerjaLv_" .. job)) or 1
+		local got = type(claimedMap[job]) == "table" and claimedMap[job] or {}
+		local hTbl = kd.HADIAH and kd.HADIAH[job]
+		if hTbl then
+			for reqLv = 2, lv do
+				if hTbl[reqLv] and not got[reqLv] and not got[tostring(reqLv)] then
+					pcall(function() kr:FireServer("klaim", job, reqLv) end)
+					sent += 1; k.claimed += 1
+					F.pushModLog(k, ("Klaim %s LV %d (%s)"):format(job, reqLv, tostring(hTbl[reqLv].jenis or "hadiah")), UI.karierLogLbl)
+					task.wait(0.25)
+				end
+			end
+		end
+	end
+	if sent > 0 then
+		k.status = ("Berhasil klaim %d hadiah karier (Total %d)"):format(sent, k.claimed)
+	elseif manual then
+		k.status = "Semua hadiah karier terbuka sudah diklaim!"
+	end
+	return sent
+end
+
+function F.stepAutoKarier(now)
+	local k = ST.karier
+	if not C.autoKlaimKarier or (now - k.lastCheck) < 15 then return end
+	k.lastCheck = now
+	task.spawn(F.claimAllKarierRewards, false)
+end
+
+-- === 5. AUTO KLAIM MISI (Harian, Bonus Peti, Login, Grup) ===
+function F.runClaimMisiNow(manual)
+	local ms = ST.misi
+	if ms.busy then return 0 end
+	local rem = getRemoteCached(ms, "remote", "Misi")
+	if not rem then ms.status = "Remotes.Misi tidak ditemukan"; return 0 end
+	ms.busy = true
+	local okI, snap = pcall(function() return rem:InvokeServer("info") end)
+	if not okI or type(snap) ~= "table" then
+		ms.busy = false; ms.status = "Gagal membaca info misi"; return 0
+	end
+	ms.snap = snap
+	local claimed = 0
+
+	-- 1. Misi Harian / Mingguan
+	if type(snap.harian) == "table" then
+		for idx, item in pairs(snap.harian) do
+			if type(item) == "table" and not item.klaim and (tonumber(item.progres) or 0) >= (tonumber(item.target) or 1) then
+				local okC, res = pcall(function() return rem:InvokeServer("klaim", "misi", "harian", item.id or idx) end)
+				if okC and type(res) == "table" and res.ok then
+					claimed += 1; ms.claimed += 1
+					F.pushModLog(ms, "Klaim Misi Harian #" .. tostring(item.id or idx), UI.misiLogLbl)
+				end
+				task.wait(0.2)
+			end
+		end
+	end
+	-- 2. Peti Bonus
+	if type(snap.bonus) == "table" then
+		for idx, b in pairs(snap.bonus) do
+			if type(b) == "table" and b.siap and not b.klaim then
+				local okC, res = pcall(function() return rem:InvokeServer("klaim", "bonus", b.id or idx) end)
+				if okC and type(res) == "table" and res.ok then
+					claimed += 1; ms.claimed += 1
+					F.pushModLog(ms, "Klaim Peti Bonus #" .. tostring(b.id or idx), UI.misiLogLbl)
+				end
+				task.wait(0.2)
+			end
+		end
+	end
+	-- 3. Login Harian & Grup
+	if type(snap.login) == "table" and snap.login.siap and not snap.login.klaim then
+		local okC, res = pcall(function() return rem:InvokeServer("klaim", "login") end)
+		if okC and type(res) == "table" and res.ok then claimed += 1; ms.claimed += 1; F.pushModLog(ms, "Klaim Hadiah Login Harian!", UI.misiLogLbl) end
+	end
+	if type(snap.grup) == "table" and snap.grup.siap and not snap.grup.klaim then
+		local okC, res = pcall(function() return rem:InvokeServer("klaim", "grup") end)
+		if okC and type(res) == "table" and res.ok then claimed += 1; ms.claimed += 1; F.pushModLog(ms, "Klaim Hadiah Grup!", UI.misiLogLbl) end
+	end
+
+	ms.busy = false
+	ms.status = claimed > 0 and ("Klaim %d misi berhasil (Total %d)"):format(claimed, ms.claimed)
+		or (manual and "Belum ada misi siap klaim saat ini." or ("Siaga Auto-Klaim (Total %d)"):format(ms.claimed))
+	return claimed
+end
+
+function F.stepAutoMisi(now)
+	local ms = ST.misi
+	if not C.autoKlaimMisi or (now - ms.lastCheck) < 25 then return end
+	ms.lastCheck = now
+	task.spawn(F.runClaimMisiNow, false)
+end
+
+-- === 6. AUTO MULUNG RONGSOK + SETOR CAK PUL ===
+function F.setorRongsokNow()
+	local rg = ST.rongsok
+	local char = S.LocalPlayer and S.LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local fpp = (type(fireproximityprompt) == "function") and fireproximityprompt or nil
+	if not hrp or not fpp then return false end
+	-- Cari ProximityPrompt milik Cak Pul / Setor di workspace
+	local bestP, bestPos = nil, nil
+	pcall(function()
+		for _, d in ipairs(workspace:GetDescendants()) do
+			if d:IsA("ProximityPrompt") and d.Enabled then
+				local txt = (tostring(d.ObjectText) .. " " .. tostring(d.ActionText) .. " " .. tostring(d.Parent and d.Parent.Name)):lower()
+				if txt:find("pul", 1, true) or txt:find("setor", 1, true) or txt:find("loak", 1, true) then
+					local par = d.Parent
+					local pos = par:IsA("BasePart") and par.Position or (par:IsA("Attachment") and par.WorldPosition) or (par:IsA("Model") and par:GetPivot().Position)
+					if pos then bestP = d; bestPos = pos; break end
+				end
+			end
+		end
+	end)
+	if bestP and bestPos then
+		pcall(function() hrp.CFrame = CFrame.new(bestPos + Vector3.new(0, 2, 2)) end)
+		task.wait(0.2)
+		pcall(fpp, bestP)
+		rg.setors += 1
+		rg.status = "Setor karung ke Cak Pul (#" .. rg.setors .. ")"
+		F.pushModLog(rg, "Setor Rongsok ke Cak Pul (#" .. rg.setors .. ")", UI.rongsokLogLbl)
+		return true
+	end
+	rg.status = "NPC Cak Pul belum ditemukan di area ini."
+	return false
+end
+
+function F.stepAutoRongsok(now)
+	local rg = ST.rongsok
+	if not C.autoRongsok or (now - rg.lastStep) < 0.55 then return end
+	rg.lastStep = now
+	local lp = S.LocalPlayer
+	local char = lp and lp.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local fpp = (type(fireproximityprompt) == "function") and fireproximityprompt or nil
+	if not hrp or not fpp then rg.status = "Executor butuh fireproximityprompt"; return end
+
+	local rd = getModuleCached(rg, "data", "RongsokData")
+	local karung = tonumber(lp:GetAttribute("Karung")) or 0
+	local maks = (rd and type(rd.maks) == "function" and rd.maks(lp)) or (10 + (tonumber(lp:GetAttribute("BonusKarung")) or 0))
+	if karung >= maks then
+		if C.rongsokAutoSetor then
+			task.spawn(F.setorRongsokNow)
+		else
+			rg.status = ("Karung PENUH (%d/%d)! Setor ke Cak Pul."):format(karung, maks)
+		end
+		return
+	end
+
+	local rFolder = workspace:FindFirstChild("Rongsok")
+	if not rFolder then rg.status = "Folder workspace.Rongsok tidak ditemukan"; return end
+	local bestP, bestPos, bestD = nil, nil, math.huge
+	pcall(function()
+		for _, d in ipairs(rFolder:GetDescendants()) do
+			if d:IsA("ProximityPrompt") and d.Enabled then
+				local par = d.Parent
+				local pos = par:IsA("BasePart") and par.Position or (par:IsA("Attachment") and par.WorldPosition) or (par:IsA("Model") and par:GetPivot().Position)
+				if pos then
+					local dist = (pos - hrp.Position).Magnitude
+					if dist < bestD then bestD = dist; bestP = d; bestPos = pos end
+				end
+			end
+		end
+	end)
+	if bestP and bestPos then
+		pcall(function() hrp.CFrame = CFrame.new(bestPos + Vector3.new(0, 2.2, 0)) end)
+		pcall(fpp, bestP)
+		rg.picked += 1
+		rg.status = ("Mulung #%d (Karung %d/%s)"):format(rg.picked, karung, maks == math.huge and "UNL" or tostring(maks))
+	else
+		rg.status = ("Menunggu rongsok spawn... (Karung %d/%s)"):format(karung, maks == math.huge and "UNL" or tostring(maks))
+	end
+end
+
+-- === 7. AUTO BUFF TAS (AMPLOP & JIMAT) + AUTO UPGRADE SKILL TREE ===
+function F.useJimatNow(jimatId)
+	local rem = getRemoteCached(ST.tas, "remote", "Tas")
+	if not rem then return false end
+	local ok, res = pcall(function() return rem:InvokeServer("jimat", jimatId) end)
+	if ok and type(res) == "table" then
+		F.pushModLog(ST.tas, ("Jimat %s: %s"):format(tostring(jimatId), tostring(res.pesan or (res.ok and "AKTIF" or "Gagal"))), UI.tasLogLbl)
+		return res.ok == true
+	end
+	return false
+end
+
+function F.buyAllUpgradesNow(manual)
+	local ts = ST.tas
+	local uRem = getRemoteCached(ts, "upgRemote", "Upgrade")
+	local uData = getModuleCached(ts, "upgData", "UpgradeData")
+	local lp = S.LocalPlayer
+	if not uRem or not uData or not lp then return 0 end
+	local owned = {}
+	local rawU = lp:GetAttribute("Upgrade") or lp:GetAttribute("Upg") or ""
+	if type(rawU) == "string" and rawU ~= "" then
+		local ok, dec = pcall(function() return S.HttpService:JSONDecode(rawU) end)
+		if ok and type(dec) == "table" then
+			for k, v in pairs(dec) do if v then owned[tostring(k)] = true end end
+		else
+			for tok in string.gmatch(rawU, "[^,]+") do owned[tok] = true end
+		end
+	end
+	owned["Start"] = true
+	local uang = tonumber(lp:GetAttribute("Uang")) or 0
+	local tutup = tonumber(lp:GetAttribute("Tutup")) or 0
+	local bought = 0
+	for _, nid in ipairs(uData.URUT or {}) do
+		local nd = uData.NODE and uData.NODE[nid]
+		if nd and not owned[nid] and (not nd.syarat or owned[nd.syarat]) then
+			local canPay = (nd.tutup and tutup >= nd.tutup) or (nd.harga and uang >= nd.harga)
+			if canPay then
+				local okB, res = pcall(function() return uRem:InvokeServer("beli", nid) end)
+				if okB and type(res) == "table" and res.ok then
+					owned[nid] = true; bought += 1; ts.upgBought += 1
+					uang = tonumber(lp:GetAttribute("Uang")) or uang
+					tutup = tonumber(lp:GetAttribute("Tutup")) or tutup
+					F.pushModLog(ts, "Beli Upgrade: " .. tostring(nd.nama or nid), UI.tasLogLbl)
+				end
+				task.wait(0.2)
+			end
+		end
+	end
+	if manual and bought == 0 then
+		F.pushModLog(ts, "Belum ada node upgrade yang bisa dibeli saat ini.", UI.tasLogLbl)
+	end
+	return bought
+end
+
+function F.stepAutoTasUpgrade(now)
+	local ts = ST.tas
+	if not (C.autoBuffAmplop or C.autoUpgrade) or ts.busy or (now - ts.lastCheck) < 6 then return end
+	ts.lastCheck = now
+	ts.busy = true
+	task.spawn(function()
+		local lp = S.LocalPlayer
+		if C.autoBuffAmplop and lp then
+			local amp = tonumber(lp:GetAttribute("Amplop")) or 0
+			if amp > 0 and lp:GetAttribute("AmplopAktif") ~= true then
+				local rem = getRemoteCached(ts, "remote", "Tas")
+				if rem then
+					local ok, res = pcall(function() return rem:InvokeServer("amplop", true) end)
+					if ok and type(res) == "table" and res.ok then
+						ts.amplopUsed += 1
+						ts.status = "Amplop Buff AKTIF otomatis (Sisa " .. tostring(amp - 1) .. ")"
+						F.pushModLog(ts, "Auto-Aktifkan Amplop Buff!", UI.tasLogLbl)
+					end
+				end
+			end
+		end
+		if C.autoUpgrade then
+			F.buyAllUpgradesNow(false)
+		end
+		ts.busy = false
+	end)
+end
+
+-- === 8. AUTO GELAS BOLA (Suika Merge AI di HP) ===
+function F.stepAutoGelasBola(now)
+	local gl = ST.gelas
+	if not C.autoGelasBola then return end
+	if not gl.appDropFn and (now - gl.lastScan) >= 1.5 then
+		gl.lastScan = now
+		local getgcFn = (type(getgc) == "function") and getgc or nil
+		local getupFn = (type(debug) == "table" and type(debug.getupvalues) == "function" and debug.getupvalues)
+			or (type(getupvalues) == "function" and getupvalues)
+		if getgcFn and getupFn then
+			local okF, fns = pcall(getgcFn, false)
+			if okF and type(fns) == "table" then
+				for i = 1, #fns do
+					local fn = fns[i]
+					if type(fn) == "function" then
+						local okU, ups = pcall(getupFn, fn)
+						if okU and type(ups) == "table" then
+							local simT, modeIdx, holdIdx, xIdx = nil, nil, nil, nil
+							for k, v in pairs(ups) do
+								if type(v) == "table" and type(rawget(v, "bola")) == "table" and type(rawget(v, "jatuhkan")) == "function" then
+									simT = v
+								elseif v == "main" or v == "menu" or v == "selesai" or v == "tawar" then
+									modeIdx = k
+								end
+							end
+							if simT and modeIdx then
+								-- Cari index v_u_216 (tier integer 1..11) dan v_u_218 (drop X float dalam xMin..xMaks)
+								for k, v in pairs(ups) do
+									if type(v) == "number" then
+										if v >= (simT.xMin or 50) - 20 and v <= (simT.xMaks or 400) + 20 and k ~= modeIdx then
+											xIdx = k
+										elseif v >= 1 and v <= 11 and math.floor(v) == v and not holdIdx then
+											holdIdx = k
+										end
+									end
+								end
+								gl.appDropFn = fn; gl.appState = simT; gl.appModeUpIdx = modeIdx
+								gl.appHoldUpIdx = holdIdx; gl.appXUpIdx = xIdx
+								F.pushModLog(gl, "Terhubung ke GelasBolaApp (Suika AI siap)!", UI.gelasLogLbl)
+								break
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if not gl.appDropFn or not gl.appState then
+		gl.status = "Buka app Gelas Bola di HP lalu klik MULAI!"
+		return
+	end
+	if (now - gl.lastDrop) < 0.65 then return end
+	local getupVal = (type(debug) == "table" and type(debug.getupvalue) == "function" and debug.getupvalue) or getupvalue
+	local setupVal = (type(debug) == "table" and type(debug.setupvalue) == "function" and debug.setupvalue) or setupvalue
+	if not getupVal then return end
+
+	local okM, mode = pcall(getupVal, gl.appDropFn, gl.appModeUpIdx)
+	if not okM or mode ~= "main" then
+		gl.status = "Gelas Bola status: " .. tostring(mode or "Idle") .. " (tekan MULAI di HP)"
+		return
+	end
+	local sim = gl.appState
+	if sim.selesai then gl.status = "Ronde selesai! Skor: " .. tostring(sim.skor or 0); return end
+
+	-- Pilih X terbaik: jatuhkan tepat di atas bola tier sama (merge instan!), atau tier terdekat
+	local curTier = gl.appHoldUpIdx and select(2, pcall(getupVal, gl.appDropFn, gl.appHoldUpIdx)) or 1
+	local xMin = (tonumber(sim.xMin) or 80) + 24
+	local xMaks = (tonumber(sim.xMaks) or 320) - 24
+	local bestX, bestY = (xMin + xMaks) * 0.5, math.huge
+	if type(sim.bola) == "table" then
+		for _, b in ipairs(sim.bola) do
+			if type(b) == "table" and not b.mati and b.t == curTier and tonumber(b.x) and tonumber(b.y) then
+				if b.y < bestY then bestY = b.y; bestX = math.clamp(b.x, xMin, xMaks) end
+			end
+		end
+		if bestY == math.huge then
+			bestX = xMin + math.random() * math.max(10, xMaks - xMin)
+		end
+	end
+	if setupVal and gl.appXUpIdx then pcall(setupVal, gl.appDropFn, gl.appXUpIdx, bestX) end
+	local okD, dropped = pcall(gl.appDropFn)
+	if okD and dropped then
+		gl.lastDrop = now; gl.drops += 1
+		gl.status = ("Suika AI aktif • Skor %d • Drop #%d"):format(tonumber(sim.skor) or 0, gl.drops)
+	end
+end
+
+-- === 9. MONITOR REBIRTH & BUFF SEGAR RUMAH ===
+function F.getRebirthAndBuffInfo()
+	local lp = S.LocalPlayer
+	local cfg = getModuleCached(ST.rebirth, "cfgMod", "Config")
+	local rb = lp and tonumber(lp:GetAttribute("Rebirth")) or 0
+	local rbFree = lp and tonumber(lp:GetAttribute("RebirthGratis")) or 0
+	local bonusSultan = lp and lp:GetAttribute("BonusSultan")
+	local uang = lp and tonumber(lp:GetAttribute("Uang")) or 0
+	local tutup = lp and tonumber(lp:GetAttribute("Tutup")) or 0
+	local harga = (cfg and type(cfg.hargaRebirth) == "function" and select(2, pcall(cfg.hargaRebirth, rb))) or 0
+	local isMax = (cfg and type(cfg.rebirthMaks) == "function" and select(2, pcall(cfg.rebirthMaks, rb))) == true
+	local multNow = (cfg and type(cfg.bonusRebirth) == "function" and select(2, pcall(cfg.bonusRebirth, rb, bonusSultan))) or 1
+	local multNext = (cfg and type(cfg.bonusRebirth) == "function" and select(2, pcall(cfg.bonusRebirth, rb + 1, bonusSultan))) or multNow
+	local buffMult = lp and tonumber(lp:GetAttribute("BuffSegar")) or 1
+	local buffEnd = lp and tonumber(lp:GetAttribute("BuffSegarSampai")) or 0
+	local buffLeft = math.max(0, buffEnd - workspace:GetServerTimeNow())
+	return {
+		rb = rb, rbFree = rbFree, uang = uang, tutup = tutup, harga = tonumber(harga) or 0,
+		isMax = isMax, multNow = tonumber(multNow) or 1, multNext = tonumber(multNext) or 1,
+		buffMult = buffMult, buffLeft = buffLeft,
+	}
+end
+
+------------------- UI HELPERS, LIVE THEME (DARK/LIGHT BLUE-CYAN) & FONT ENGINE -------------------
+local LEGACY_CODE_BG   = Color3.fromRGB(22, 34, 60)
+local LEGACY_CODE_TEXT = Color3.fromRGB(195, 225, 255)
+
+local function matchThemeKey(col)
+	if typeof(col) ~= "Color3" then return nil end
+	if col == LEGACY_CODE_BG then return "CodeBg" end
+	if col == LEGACY_CODE_TEXT then return "CodeText" end
+	for k, v in pairs(T) do
+		if v == col then return k end
+	end
+	return nil
+end
+
+local function fontRoleOf(f)
+	if f == Enum.Font.Code or f == Enum.Font.RobotoMono then return "mono" end
+	if f == Enum.Font.GothamBlack or f == Enum.Font.GothamBold or f == Enum.Font.GothamSemibold
+		or f == Enum.Font.FredokaOne or f == Enum.Font.SourceSansBold then
+		return "bold"
+	end
+	return "regular"
+end
+
 local function New(cls, props, children)
 	local o = Instance.new(cls)
-	if props then for k, v in pairs(props) do o[k] = v end end
+	local fp = FONT_PRESETS[C.uiFont] or FONT_PRESETS.fredoka
+	if props then
+		for k, v in pairs(props) do
+			if k == "BackgroundColor3" or k == "TextColor3" or k == "Color" or k == "ScrollBarImageColor3" then
+				local tk = matchThemeKey(v)
+				if tk then
+					o[k] = T[tk]
+					table.insert(UI.themeNodes, { obj = o, prop = k, key = tk })
+				else
+					o[k] = v
+				end
+			elseif k == "Font" then
+				local role = fontRoleOf(v)
+				o.Font = fp[role] or v
+				table.insert(UI.fontNodes, { obj = o, role = role })
+			else
+				o[k] = v
+			end
+		end
+	end
 	if children then for _, c in ipairs(children) do c.Parent = o end end
 	return o
 end
@@ -4324,30 +5370,179 @@ local function tw(obj, dur, props)
 end
 
 local function makeGlassCard(parent, props)
-	local p = { BackgroundColor3 = T.Card, BackgroundTransparency = 0.24, BorderSizePixel = 0, Parent = parent }
+	local p = { BackgroundColor3 = T.Card, BackgroundTransparency = (C.uiTheme == "light") and 0.08 or 0.22, BorderSizePixel = 0, Parent = parent }
 	if props then for k, v in pairs(props) do p[k] = v end end
 	local f = New("Frame", p, {
 		New("UICorner", { CornerRadius = UDim.new(0, 12) }),
-		New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.72 }),
+		New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = (C.uiTheme == "light") and 0.55 or 0.70 }),
 	})
 	New("UIGradient", {
 		Rotation = 135,
-		Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(165, 190, 255)),
-		Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.88), NumberSequenceKeypoint.new(1, 0.96) }),
+		Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(165, 220, 255)),
+		Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.86), NumberSequenceKeypoint.new(1, 0.96) }),
 		Parent = f,
 	})
 	return f
 end
 
-function F.switchPage(id)
-	ST.activePage = id
-	for k, pg in pairs(UI.pages) do pg.Visible = (k == id) end
-	for k, b in pairs(UI.navBtns) do
-		local on = (k == id)
-		b.BackgroundColor3 = on and T.Lime or T.Card
-		b.BackgroundTransparency = on and 0.05 or 0.30
-		b.TextColor3 = on and T.Ink or T.Text
+-- Struktur Website-Style 12 Tab Utama + Sub-Tab Bar
+local NAV_SPEC = {
+	{ id = "flop",    label = "FLOP",       subs = { { id = "market", label = "Pasar & Analisa" }, { id = "auto", label = "Auto-Trade" }, { id = "dompet", label = "Dompet & Riwayat" } } },
+	{ id = "ngamen",  label = "NGAMEN",     subs = { { id = "ngamen", label = "Auto Ngamen" }, { id = "ngamen_list", label = "Playlist & Papan Skor" } } },
+	{ id = "badut",   label = "BADUT",      subs = { { id = "badut", label = "Auto Badut" }, { id = "badut_list", label = "Playlist & Top 10 Ahli" } } },
+	{ id = "semir",   label = "SEMIR",      subs = { { id = "semir", label = "Auto Semir" }, { id = "semir_info", label = "Alat & Statistik" } } },
+	{ id = "amplop",  label = "AMPLOP",     subs = { { id = "amplop", label = "Auto Amplop Event" }, { id = "amplop_log", label = "Radar & Riwayat" } } },
+	{ id = "karier",  label = "KARIER",     subs = { { id = "karier", label = "Karier Manager" }, { id = "karier_klaim", label = "Klaim LV 2-20" } } },
+	{ id = "misi",    label = "MISI",       subs = { { id = "misi", label = "Auto Klaim Misi" }, { id = "misi_info", label = "Status Harian" } } },
+	{ id = "rongsok", label = "RONGSOK",    subs = { { id = "rongsok", label = "Auto Mulung + Setor" }, { id = "rongsok_info", label = "Karung & Radar" } } },
+	{ id = "tas",     label = "BUFF TAS",   subs = { { id = "tas", label = "Auto Buff Tas" }, { id = "tas_upg", label = "Jimat & Upgrade" } } },
+	{ id = "gelas",   label = "GELAS BOLA", subs = { { id = "gelas", label = "Auto Gelas Bola" }, { id = "gelas_info", label = "Skor & Fisika" } } },
+	{ id = "rebirth", label = "REBIRTH",    subs = { { id = "rebirth", label = "Monitor Rebirth" }, { id = "rebirth_buff", label = "Buff Segar Rumah" } } },
+	{ id = "config",  label = "PENGATURAN", subs = { { id = "config_theme", label = "Tema & Font" }, { id = "config", label = "Sistem & Sync" } } },
+}
+
+local function findMainOfSub(subId)
+	for _, tab in ipairs(NAV_SPEC) do
+		for _, sub in ipairs(tab.subs) do
+			if sub.id == subId then return tab end
+		end
 	end
+	return NAV_SPEC[1]
+end
+
+function F.paintNavBars()
+	for _, tab in ipairs(NAV_SPEC) do
+		local b = UI.mainNavBtns[tab.id]
+		if b and b.Parent then
+			local on = (ST.activeMainTab == tab.id)
+			b.BackgroundColor3 = on and T.Lime or T.Card
+			b.BackgroundTransparency = on and 0.04 or ((C.uiTheme == "light") and 0.12 or 0.28)
+			b.TextColor3 = on and T.Ink or T.Text
+		end
+	end
+	for sid, b in pairs(UI.subNavBtns) do
+		if b and b.Parent then
+			local on = (ST.activePage == sid)
+			b.BackgroundColor3 = on and T.CardSoft or T.Glass
+			b.BackgroundTransparency = on and 0.05 or 0.45
+			b.TextColor3 = on and T.Lime or T.Muted
+			local ind = b:FindFirstChild("SubLine")
+			if ind then ind.Visible = on; ind.BackgroundColor3 = T.Lime end
+		end
+	end
+end
+
+function F.applyTheme(themeId)
+	local tid = (themeId == "light") and "light" or "dark"
+	C.uiTheme = tid
+	local pal = THEMES[tid] or THEMES.dark
+	for k, v in pairs(pal) do T[k] = v end
+	-- Re-paint seluruh node terdaftar (aman anti-crash, pruning otomatis)
+	local aliveNodes = {}
+	for i = 1, #UI.themeNodes do
+		local nd = UI.themeNodes[i]
+		if nd.obj and nd.obj.Parent then
+			local col = T[nd.key]
+			if col then pcall(function() nd.obj[nd.prop] = col end) end
+			table.insert(aliveNodes, nd)
+		end
+	end
+	UI.themeNodes = aliveNodes
+	if UI.mainWin and UI.mainWin.Parent then
+		UI.mainWin.BackgroundColor3 = T.BgDeep
+		UI.mainWin.BackgroundTransparency = (tid == "light") and 0.04 or C.glassAlpha
+	end
+	if UI.btnThemeToggle and UI.btnThemeToggle.Parent then
+		UI.btnThemeToggle.Text = (tid == "light") and "DARK" or "LIGHT"
+		UI.btnThemeToggle.BackgroundColor3 = T.CardSoft
+		UI.btnThemeToggle.TextColor3 = T.Lime
+	end
+	for tk, b in pairs(UI.themeBtns) do
+		if b and b.Parent then
+			local on = (tid == tk)
+			b.BackgroundColor3 = on and T.Lime or T.CardSoft
+			b.TextColor3 = on and T.Ink or T.Text
+		end
+	end
+	F.saveConfig()
+	F.paintNavBars()
+	pcall(F.syncControls)
+	pcall(F.updateOrderPreview)
+	if F.isGuiAlive() then
+		pcall(F.refreshAllUI, true)
+		if ST.activePage == "market" then
+			pcall(F.drawChart, ST.selectedAsset, ST.hargaMap[ST.selectedAsset])
+		end
+	end
+end
+
+function F.applyFont(fontId)
+	local fid = FONT_PRESETS[fontId] and fontId or "fredoka"
+	C.uiFont = fid
+	local fp = FONT_PRESETS[fid]
+	local aliveFonts = {}
+	for i = 1, #UI.fontNodes do
+		local nd = UI.fontNodes[i]
+		if nd.obj and nd.obj.Parent then
+			local f = fp[nd.role] or fp.regular
+			pcall(function() nd.obj.Font = f end)
+			table.insert(aliveFonts, nd)
+		end
+	end
+	UI.fontNodes = aliveFonts
+	for fk, b in pairs(UI.fontBtns) do
+		if b and b.Parent then
+			local on = (fid == fk)
+			b.BackgroundColor3 = on and T.Lime or T.CardSoft
+			b.TextColor3 = on and T.Ink or T.Text
+		end
+	end
+	F.saveConfig()
+end
+
+function F.rebuildSubBar(mainTab)
+	if not UI.subNavRow or not UI.subNavRow.Parent then return end
+	for _, ch in ipairs(UI.subNavRow:GetChildren()) do
+		if ch:IsA("TextButton") then ch:Destroy() end
+	end
+	UI.subNavBtns = {}
+	for i, sub in ipairs(mainTab.subs) do
+		local b = New("TextButton", {
+			LayoutOrder = i, Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X,
+			BackgroundColor3 = T.Glass, BackgroundTransparency = 0.45, BorderSizePixel = 0,
+			Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = T.Muted,
+			Text = sub.label, ZIndex = 6, Parent = UI.subNavRow,
+		}, {
+			New("UICorner", { CornerRadius = UDim.new(0, 7) }),
+			New("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }),
+			New("Frame", { Name = "SubLine", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 0), Size = UDim2.new(0.7, 0, 0, 2), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Visible = false }),
+		})
+		bindClick(b, function() F.switchPage(sub.id) end)
+		UI.subNavBtns[sub.id] = b
+	end
+end
+
+function F.switchPage(id)
+	local mainTab = findMainOfSub(id)
+	local changedMain = (ST.activeMainTab ~= mainTab.id)
+	ST.activeMainTab = mainTab.id
+	ST.activeSubTab  = id
+	ST.activePage    = id
+
+	if changedMain or next(UI.subNavBtns) == nil then
+		F.rebuildSubBar(mainTab)
+	end
+	for k, pg in pairs(UI.pages) do pg.Visible = (k == id) end
+
+	-- Tampilkan KPI Strip FLOP hanya di dalam tab FLOP agar tab lain mendapat ruang penuh!
+	local showKpi = (mainTab.id == "flop")
+	if UI.kpiStrip and UI.kpiStrip.Parent then UI.kpiStrip.Visible = showKpi end
+	if UI.pHost and UI.pHost.Parent then
+		UI.pHost.Position = UDim2.fromOffset(12, showKpi and 166 or 106)
+		UI.pHost.Size = UDim2.new(1, -24, 1, showKpi and -174 or -114)
+	end
+	F.paintNavBars()
+
 	if F.isGuiAlive() then
 		if next(ST.hargaMap) == nil then
 			pcall(function() F.readMarketSnapshot(); F.evaluateAll(false) end)
@@ -4364,6 +5559,10 @@ function F.switchPage(id)
 					pcall(F.drawChart, ST.selectedAsset, ST.hargaMap[ST.selectedAsset])
 				end
 			end)
+		elseif id == "ngamen" or id == "ngamen_list" then
+			pcall(F.renderNgamenTab, true)
+		elseif F.renderHubTab then
+			pcall(F.renderHubTab, id, true)
 		end
 	end
 end
@@ -4444,6 +5643,26 @@ function F.syncControls()
 		b.BackgroundColor3 = on and T.Amber or T.CardSoft
 		b.TextColor3 = on and T.Ink or T.Text
 	end
+	if UI.badutPlaylistModeBtn and UI.badutPlaylistModeBtn.Parent then
+		local isLoop = (C.badutPlaylistMode == "loop")
+		UI.badutPlaylistModeBtn.Text = isLoop and "LOOP 1" or "URUT"
+		UI.badutPlaylistModeBtn.BackgroundColor3 = isLoop and T.Amber or T.Purple
+		UI.badutPlaylistModeBtn.TextColor3 = isLoop and T.Ink or Color3.new(1, 1, 1)
+	end
+	for tk, b in pairs(UI.themeBtns) do
+		if b and b.Parent then
+			local on = (C.uiTheme == tk)
+			b.BackgroundColor3 = on and T.Lime or T.CardSoft
+			b.TextColor3 = on and T.Ink or T.Text
+		end
+	end
+	for fk, b in pairs(UI.fontBtns) do
+		if b and b.Parent then
+			local on = (C.uiFont == fk)
+			b.BackgroundColor3 = on and T.Lime or T.CardSoft
+			b.TextColor3 = on and T.Ink or T.Text
+		end
+	end
 	if UI.paperBadge then UI.paperBadge.Visible = C.paperTrade end
 end
 
@@ -4513,7 +5732,7 @@ function F.buildMarketPage(pMarket)
 	UI.detPrice    = New("TextLabel", { Position = UDim2.fromOffset(0, 18), Size = UDim2.new(0.78, 0, 0, 15), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Green, Text = "Memuat...", Parent = detHead })
 	UI.detRiskPill = New("TextLabel", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 2), Size = UDim2.fromOffset(88, 18), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Amber, Text = "CEPAT", Parent = detHead }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 
-	local chartCard = New("Frame", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 106), BackgroundColor3 = Color3.fromRGB(13, 17, 30), BackgroundTransparency = 0.12, BorderSizePixel = 0, ClipsDescendants = true, Parent = detScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 10) }), New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.78 }) })
+	local chartCard = New("Frame", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 106), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.12, BorderSizePixel = 0, ClipsDescendants = true, Parent = detScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 10) }), New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.78 }) })
 	UI.chartCanvas = New("Frame", { Position = UDim2.fromOffset(8, 16), Size = UDim2.new(1, -16, 1, -30), BackgroundTransparency = 1, ClipsDescendants = true, Parent = chartCard })
 	UI.chartHiLbl  = New("TextLabel", { Position = UDim2.fromOffset(8, 2), Size = UDim2.new(0.56, 0, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "Tertinggi: - | Terendah: -", Parent = chartCard })
 	UI.chartLegLbl = New("TextLabel", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 2), Size = UDim2.new(0.44, 0, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = T.Cyan, Text = "Biru=Normal • Kuning=Modal", Parent = chartCard })
@@ -4522,7 +5741,7 @@ function F.buildMarketPage(pMarket)
 	local posGrid = New("Frame", { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.4, BorderSizePixel = 0, Parent = detScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }) })
 	UI.posLbl = New("TextLabel", { Position = UDim2.fromOffset(8, 2), Size = UDim2.new(1, -16, 1, -4), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "Punya kamu: -", Parent = posGrid })
 
-	local aiBox = New("Frame", { LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 136), BackgroundColor3 = Color3.fromRGB(22, 32, 58), BackgroundTransparency = 0.18, BorderSizePixel = 0, Parent = detScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 10) }), New("UIStroke", { Thickness = 1, Color = T.Cyan, Transparency = 0.6 }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+	local aiBox = New("Frame", { LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 136), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.14, BorderSizePixel = 0, Parent = detScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 10) }), New("UIStroke", { Thickness = 1, Color = T.Cyan, Transparency = 0.6 }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
 	UI.rekomBadge   = New("TextLabel", { Size = UDim2.new(1, 0, 0, 15), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "REKOMENDASI: MEMUAT...", Parent = aiBox })
 	UI.humanInfoLbl = New("TextLabel", { Position = UDim2.fromOffset(0, 17), Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Text, Text = "-", Parent = aiBox })
 	UI.aiVerdictLbl = New("TextLabel", { Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, 0, 1, -42), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Cyan, Text = "Klik 'Analisa Fisika FLOP' (0ms murni pasar) atau 'Tanya AI 9Router'.", Parent = aiBox })
@@ -4746,17 +5965,17 @@ function F.buildAutoPage(pAuto)
 	UI.logBox = New("TextLabel", { Position = UDim2.fromOffset(10, 176), Size = UDim2.new(1, -20, 1, -184), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.18, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = Color3.fromRGB(195, 225, 255), Text = "Bot siap! Nyalakan SMART AUTO-TRADE di kiri.", Parent = rightCard }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }) })
 end
 
-function F.buildNgamenPage(pNgamen)
-	-- KIRI: Kontrol Auto Ngamen + Akurasi Custom (Quick 100% / 92% + Input %) + Playlist Lagu
-	local leftCard = makeGlassCard(pNgamen, { Size = UDim2.new(0.52, -5, 1, 0) })
-	local sc = New("ScrollingFrame", { Position = UDim2.fromOffset(8, 6), Size = UDim2.new(1, -16, 1, -12), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Lime, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = leftCard }, { New("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }) })
+function F.buildNgamenPage(pNgamen, pNgamenList)
+	-- SUBTAB 1 (pNgamen): Kontrol Auto Ngamen + Akurasi Custom + Live Monitor & Log
+	local leftCard = makeGlassCard(pNgamen, { Size = UDim2.new(0.54, -5, 1, 0) })
+	local sc = New("ScrollingFrame", { Position = UDim2.fromOffset(8, 6), Size = UDim2.new(1, -16, 1, -12), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Lime, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = leftCard }, { New("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }) })
 
 	local ord = 0
 	local function addNgSwitch(title, sub, key, colOn, onChange)
 		ord += 1
-		local row = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 31), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.45, BorderSizePixel = 0, Parent = sc }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }) })
-		New("TextLabel", { Position = UDim2.fromOffset(8, 2), Size = UDim2.new(1, -72, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = title, Parent = row })
-		New("TextLabel", { Position = UDim2.fromOffset(8, 16), Size = UDim2.new(1, -72, 0, 12), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 8, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = sub, Parent = row })
+		local row = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.45, BorderSizePixel = 0, Parent = sc }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }) })
+		New("TextLabel", { Position = UDim2.fromOffset(8, 3), Size = UDim2.new(1, -72, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = title, Parent = row })
+		New("TextLabel", { Position = UDim2.fromOffset(8, 17), Size = UDim2.new(1, -72, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 8, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = sub, Parent = row })
 		local btn = New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(56, 20), BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 		local function paint()
 			btn.BackgroundColor3 = C[key] and colOn or T.Card
@@ -4779,7 +5998,7 @@ function F.buildNgamenPage(pNgamen)
 			F.findNgamenSession(true)
 			local wantNative = ((tonumber(C.ngamenAccuracyPct) or 100) >= 99.95) and (C.ngamenSlider == true) and ST.ngamen.nativeAutoSupported
 			F.setNativeOsuAuto(wantNative)
-			F.notify("Auto Ngamen v6.4", "AKTIF! Engine: " .. tostring(ST.ngamen.engineLabel), 4)
+			F.notify("Auto Ngamen v7.0", "AKTIF! Engine: " .. tostring(ST.ngamen.engineLabel), 4)
 		else
 			F.releaseNgamenPointer()
 			ST.ngamen.status = "MATI (aktifkan switch di atas)"
@@ -4790,16 +6009,16 @@ function F.buildNgamenPage(pNgamen)
 			F.setNativeOsuAuto(((tonumber(C.ngamenAccuracyPct) or 100) >= 99.95) and on and ST.ngamen.nativeAutoSupported)
 		end
 	end)
-	addNgSwitch("AUTO MULAI & AUTO PLAYLIST LAGU", "Otomatis mulai ngamen + lanjut lagu sesuai playlist / loop di bawah", "autoNgamenGuiTap", T.Amber)
-	addNgSwitch("ANTI-HIDE UI SAAT NGAMEN", "Jaga menu & dock tetap muncul di atas layar saat lagu Osu berjalan", "ngamenKeepGui", T.Purple, function()
+	addNgSwitch("AUTO MULAI & AUTO PLAYLIST LAGU", "Otomatis mulai ngamen + lanjut lagu sesuai playlist di Sub-Tab 2", "autoNgamenGuiTap", T.Amber)
+	addNgSwitch("ANTI-HIDE UI SAAT NGAMEN / BADUT", "Jaga menu & dock tetap muncul di atas layar saat lagu berjalan", "ngamenKeepGui", T.Purple, function()
 		F.protectGuiFromOsu()
 	end)
 
 	-- PERSEN AKURASI TIMING: Quick 100% & 92% + Input Custom Manual
 	ord += 1
-	New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Cyan, Text = "PERSEN AKURASI TIMING (QUICK 100% / 92% ATAU CUSTOM %):", Parent = sc })
+	New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Cyan, Text = "PERSEN AKURASI TIMING (QUICK 100% / 92% ATAU CUSTOM %):", Parent = sc })
 	ord += 1
-	local accRow = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Parent = sc })
+	local accRow = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, Parent = sc })
 	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), Parent = accRow })
 	for _, qp in ipairs({
 		{ id = "100", val = 100, lbl = "100% (SS)" },
@@ -4818,35 +6037,60 @@ function F.buildNgamenPage(pNgamen)
 	local function applyAccBox()
 		local raw = tostring(UI.ngamenAccBox.Text or ""):gsub("%%", ""):gsub(",", ".")
 		local v = tonumber(raw)
-		if v then
-			F.setNgamenAccuracy(v)
-		else
-			UI.ngamenAccBox.Text = tostring(C.ngamenAccuracyPct or 100)
-		end
+		if v then F.setNgamenAccuracy(v) else UI.ngamenAccBox.Text = tostring(C.ngamenAccuracyPct or 100) end
 	end
 	bindClick(btnSetAcc, applyAccBox)
 	UI.ngamenAccBox.FocusLost:Connect(function() applyAccBox() end)
 
 	ord += 1
-	UI.ngamenAccInfoLbl = New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "Target: 100% -> Native SS Engine (100% PAS • Full Combo)", Parent = sc })
+	UI.ngamenAccInfoLbl = New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "Target: 100% -> Native SS Engine (100% PAS • Full Combo)", Parent = sc })
 
-	-- PLAYLIST LAGU AUTO NGAMEN (toolbar + daftar lagu pooled)
 	ord += 1
-	local plHead = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, Parent = sc })
+	local ngActRow = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Parent = sc })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), Parent = ngActRow })
+	local btnNgScan = New("TextButton", { Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = T.Cyan, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = "SCAN ENGINE OSU", Parent = ngActRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	local btnNgToList = New("TextButton", { Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = T.Purple, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = Color3.new(1, 1, 1), Text = "BUKA PLAYLIST & TOP 10 >", Parent = ngActRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	bindClick(btnNgScan, function()
+		local st = F.findNgamenSession(true)
+		F.protectGuiFromOsu()
+		pcall(F.renderNgamenTab, true)
+		F.notify("Auto Ngamen v7.0", st and ("Terhubung: " .. tostring(st.l and st.l.judul or "Lagu")) or ("Engine: " .. tostring(ST.ngamen.engineLabel)), 3)
+	end)
+	bindClick(btnNgToList, function() F.switchPage("ngamen_list") end)
+
+	-- Kanan Subtab 1: Monitor Live & Log Ngamen lega
+	local rightCard = makeGlassCard(pNgamen, { Position = UDim2.new(0.54, 5, 0, 0), Size = UDim2.new(0.46, -5, 1, 0) })
+	New("TextLabel", { Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "MONITOR AUTO NGAMEN LIVE", Parent = rightCard })
+	UI.ngamenStatusLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(10, 24), Size = UDim2.new(1, -20, 0, 28), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0,
+		Font = Enum.Font.GothamBold, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextColor3 = T.Cyan,
+		Text = "Status: MATI (aktifkan switch di kiri)", Parent = rightCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 7) }), New("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+	UI.ngamenStatsLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(10, 58), Size = UDim2.new(1, -20, 0, 66), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.15, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.CodeText,
+		Text = "Lagu   : -\nProgres: 0/0 | PAS 0 OKE 0 MISS 0\nCombo  : x0 | Skor: 0 | Uang: Rp0", Parent = rightCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 7) }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+	UI.ngamenLogLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(10, 130), Size = UDim2.new(1, -20, 1, -138), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.15, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.CodeText,
+		Text = "Log Auto Ngamen v7.0 siap.", Parent = rightCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }) })
+
+	-- SUBTAB 2 (pNgamenList): Playlist Lagu Full-Height (kiri) + Papan Skor Top 10 Full-Height (kanan)
+	local plHost = pNgamenList or pNgamen
+	local plCard = makeGlassCard(plHost, { Size = UDim2.new(0.52, -5, 1, 0) })
+	local plHead = New("Frame", { Position = UDim2.fromOffset(8, 6), Size = UDim2.new(1, -16, 0, 22), BackgroundTransparency = 1, Parent = plCard })
 	UI.ngamenPlaylistHdrLbl = New("TextLabel", { Size = UDim2.new(0.42, 0, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Amber, Text = "PLAYLIST LAGU (0 dipilih)", Parent = plHead })
 	local plBtns = New("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0.58, 0, 1, 0), BackgroundTransparency = 1, Parent = plHead })
 	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, Padding = UDim.new(0, 3), Parent = plBtns })
 	local btnPlAll = New("TextButton", { Size = UDim2.fromOffset(48, 20), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Lime, Text = "SEMUA", Parent = plBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
 	local btnPlClr = New("TextButton", { Size = UDim2.fromOffset(44, 20), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Red, Text = "RESET", Parent = plBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
 	UI.ngamenPlaylistModeBtn = New("TextButton", { Size = UDim2.fromOffset(48, 20), BackgroundColor3 = T.Purple, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = Color3.new(1, 1, 1), Text = "URUT", Parent = plBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
-	local btnPlScan = New("TextButton", { Size = UDim2.fromOffset(44, 20), BackgroundColor3 = T.Cyan, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Ink, Text = "SCAN", Parent = plBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
-
 	bindClick(btnPlAll, function()
 		local songs = F.getOsuSongList()
 		local pl = {}
-		for _, lg in ipairs(songs) do
-			if F.isSongAllowed(lg) then table.insert(pl, tonumber(lg.id)) end
-		end
+		for _, lg in ipairs(songs) do if F.isSongAllowed(lg) then table.insert(pl, tonumber(lg.id)) end end
 		C.ngamenPlaylist = pl; ST.ngamen.playlistCursor = 1; F.saveConfig()
 		F.pushNgamenLog(("Playlist -> pilih semua (%d lagu)"):format(#pl))
 		pcall(F.renderNgamenTab, true)
@@ -4861,66 +6105,32 @@ function F.buildNgamenPage(pNgamen)
 		F.saveConfig(); F.syncControls()
 		F.pushNgamenLog("Mode playlist -> " .. (C.ngamenPlaylistMode == "loop" and "LOOP 1 LAGU" or "URUT PLAYLIST"))
 	end)
-	bindClick(btnPlScan, function()
-		local st = F.findNgamenSession(true)
-		F.protectGuiFromOsu()
-		pcall(F.renderNgamenTab, true)
-		F.notify("Auto Ngamen v6.4", st and ("Terhubung: " .. tostring(st.l and st.l.judul or "Lagu")) or ("Engine: " .. tostring(ST.ngamen.engineLabel)), 3)
-	end)
-
-	ord += 1
-	UI.ngamenSongListBox = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 120), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.25, BorderSizePixel = 0, Parent = sc }, {
+	UI.ngamenSongListBox = New("ScrollingFrame", { Position = UDim2.fromOffset(8, 32), Size = UDim2.new(1, -16, 1, -40), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Lime, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = plCard }, {
 		New("UICorner", { CornerRadius = UDim.new(0, 8) }),
 		New("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }),
 		New("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }),
 	})
 
-	-- KANAN: Monitor Live + PAPAN SKOR TOP 10 Tiap Lagu + Log Kompak
-	local rightCard = makeGlassCard(pNgamen, { Position = UDim2.new(0.52, 5, 0, 0), Size = UDim2.new(0.48, -5, 1, 0) })
-	New("TextLabel", { Position = UDim2.fromOffset(8, 5), Size = UDim2.new(1, -16, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "MONITOR LIVE & PAPAN SKOR LAGU", Parent = rightCard })
-
-	UI.ngamenStatusLbl = New("TextLabel", {
-		Position = UDim2.fromOffset(8, 20), Size = UDim2.new(1, -16, 0, 22), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0,
-		Font = Enum.Font.GothamBold, TextSize = 9, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextColor3 = T.Cyan,
-		Text = "Status: MATI (aktifkan switch di kiri)", Parent = rightCard,
-	}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }), New("UIPadding", { PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }) })
-
-	UI.ngamenStatsLbl = New("TextLabel", {
-		Position = UDim2.fromOffset(8, 45), Size = UDim2.new(1, -16, 0, 52), BackgroundColor3 = Color3.fromRGB(22, 34, 60), BackgroundTransparency = 0.2, BorderSizePixel = 0,
-		Font = Enum.Font.Code, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Text,
-		Text = "Lagu   : -\nProgres: 0/0 | PAS 0 OKE 0 MISS 0\nCombo  : x0 | Skor: 0 | Uang: Rp0", Parent = rightCard,
-	}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }), New("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }) })
-
-	-- Papan Skor Card (Top 10 lagu terpilih agar mudah dikejar!)
-	local lbCard = New("Frame", { Position = UDim2.fromOffset(8, 102), Size = UDim2.new(1, -16, 1, -172), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.16, BorderSizePixel = 0, Parent = rightCard }, {
-		New("UICorner", { CornerRadius = UDim.new(0, 8) }),
-		New("UIStroke", { Thickness = 1, Color = T.Amber, Transparency = 0.65 }),
-	})
-	UI.ngamenBoardTitleLbl = New("TextLabel", { Position = UDim2.fromOffset(7, 4), Size = UDim2.new(1, -142, 0, 15), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Amber, Text = "PAPAN SKOR: -", Parent = lbCard })
-	local lbBtns = New("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -5, 0, 3), Size = UDim2.fromOffset(136, 18), BackgroundTransparency = 1, Parent = lbCard })
+	local lbCard = makeGlassCard(plHost, { Position = UDim2.new(0.52, 5, 0, 0), Size = UDim2.new(0.48, -5, 1, 0) })
+	UI.ngamenBoardTitleLbl = New("TextLabel", { Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -148, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Amber, Text = "PAPAN SKOR: -", Parent = lbCard })
+	local lbBtns = New("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 5), Size = UDim2.fromOffset(138, 20), BackgroundTransparency = 1, Parent = lbCard })
 	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, Padding = UDim.new(0, 3), Parent = lbBtns })
 	for _, bm in ipairs({ { id = "semua", lbl = "ALL" }, { id = "musim", lbl = "SEASON" } }) do
-		local b = New("TextButton", { Size = UDim2.fromOffset(bm.id == "semua" and 30 or 44, 17), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Text, Text = bm.lbl, Parent = lbBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
-		bindClick(b, function()
-			C.ngamenBoardMode = bm.id; F.saveConfig(); F.syncControls()
-			pcall(F.renderNgamenTab, true)
-		end)
+		local b = New("TextButton", { Size = UDim2.fromOffset(bm.id == "semua" and 32 or 46, 19), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Text, Text = bm.lbl, Parent = lbBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+		bindClick(b, function() C.ngamenBoardMode = bm.id; F.saveConfig(); F.syncControls(); pcall(F.renderNgamenTab, true) end)
 		UI.ngamenBoardBtns[bm.id] = b
 	end
-	local btnPlaySong = New("TextButton", { Size = UDim2.fromOffset(52, 17), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Ink, Text = "KEJAR!", Parent = lbBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+	local btnPlaySong = New("TextButton", { Size = UDim2.fromOffset(52, 19), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Ink, Text = "KEJAR!", Parent = lbBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
 	bindClick(btnPlaySong, function()
 		local sid = ST.ngamen.selectedSongId or ST.ngamen.lastSongId
 		if sid then F.playOsuSongNow(sid) else F.notify("Auto Ngamen", "Pilih lagu di Playlist kiri dulu!", 3) end
 	end)
-
-	UI.ngamenBoardGapLbl = New("TextLabel", { Position = UDim2.fromOffset(7, 21), Size = UDim2.new(1, -14, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Cyan, Text = "Rekor: BELUM MAIN | Target #10: - | #1: -", Parent = lbCard })
-	UI.ngamenBoardScroll = New("ScrollingFrame", { Position = UDim2.fromOffset(5, 37), Size = UDim2.new(1, -10, 1, -41), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Amber, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = lbCard }, { New("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }) })
-
-	UI.ngamenLogLbl = New("TextLabel", {
-		AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 8, 1, -6), Size = UDim2.new(1, -16, 0, 60), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.18, BorderSizePixel = 0,
-		Font = Enum.Font.Code, TextSize = 8, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = Color3.fromRGB(195, 225, 255),
-		Text = "Log Auto Ngamen v6.4 siap.", Parent = rightCard,
-	}, { New("UICorner", { CornerRadius = UDim.new(0, 7) }), New("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }) })
+	UI.ngamenBoardGapLbl = New("TextLabel", { Position = UDim2.fromOffset(10, 26), Size = UDim2.new(1, -20, 0, 15), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Cyan, Text = "Rekor: BELUM MAIN | Target #10: - | #1: -", Parent = lbCard })
+	UI.ngamenBoardScroll = New("ScrollingFrame", { Position = UDim2.fromOffset(8, 44), Size = UDim2.new(1, -16, 1, -52), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Amber, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = lbCard }, {
+		New("UICorner", { CornerRadius = UDim.new(0, 8) }),
+		New("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }),
+		New("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }),
+	})
 end
 
 function F.renderNgamenTab(forceLists)
@@ -5009,9 +6219,10 @@ function F.renderNgamenTab(forceLists)
 			row.songId = sid
 			row.judul = lg.judul
 			row.frame.Visible = true
-			row.frame.BackgroundColor3 = isSel and Color3.fromRGB(58, 72, 118) or T.CardSoft
-			row.frame.BackgroundTransparency = isSel and 0.12 or 0.48
-			row.chk.BackgroundColor3 = not allowed and Color3.fromRGB(55, 36, 48) or (inPl and T.Lime or T.Card)
+			local isLight = (C.uiTheme == "light")
+			row.frame.BackgroundColor3 = isSel and (isLight and Color3.fromRGB(186, 226, 250) or Color3.fromRGB(40, 74, 118)) or T.CardSoft
+			row.frame.BackgroundTransparency = isSel and 0.10 or 0.44
+			row.chk.BackgroundColor3 = not allowed and (isLight and Color3.fromRGB(254, 215, 215) or Color3.fromRGB(55, 36, 48)) or (inPl and T.Lime or T.Card)
 			row.chk.TextColor3 = not allowed and T.Red or (inPl and T.Ink or T.Muted)
 			row.chk.Text = not allowed and "X" or (inPl and "V" or "")
 			row.sel.TextColor3 = not allowed and T.Muted or (isSel and T.Lime or T.Text)
@@ -5070,7 +6281,8 @@ function F.renderNgamenTab(forceLists)
 					local isMe = (tonumber(e.id) == myUid)
 					local val = tonumber(e.nilai or e.skor) or 0
 					br.frame.Visible = true
-					br.frame.BackgroundColor3 = isMe and Color3.fromRGB(36, 82, 54) or (i <= 3 and Color3.fromRGB(58, 48, 28) or T.CardSoft)
+					local isLightB = (C.uiTheme == "light")
+					br.frame.BackgroundColor3 = isMe and (isLightB and Color3.fromRGB(209, 250, 229) or Color3.fromRGB(28, 76, 56)) or (i <= 3 and (isLightB and Color3.fromRGB(254, 243, 199) or Color3.fromRGB(64, 54, 28)) or T.CardSoft)
 					br.frame.BackgroundTransparency = isMe and 0.15 or (i <= 3 and 0.35 or 0.55)
 					br.left.TextColor3 = isMe and T.Lime or (i == 1 and T.Amber or (i == 2 and Color3.fromRGB(220, 230, 245) or (i == 3 and Color3.fromRGB(240, 175, 115) or T.Text)))
 					br.left.Text = ("#%d %s%s"):format(i, tostring(e.nama or e.name or ("User" .. tostring(e.id or "?"))), isMe and " (KAMU)" or "")
@@ -5184,6 +6396,725 @@ function F.buildConfigPage(pCfg)
 	UI.cfgStatusLbl = New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Pengaturan tersimpan otomatis ke " .. CONFIG_FILE, Parent = sc })
 end
 
+------------------- HUB PAGES v7.0 (TEMA/FONT + 9 MODUL AUTO) -------------------
+function F.hubMakeDual(page, leftTitle, leftColor, rightTitle, rightColor, split)
+	local sp = split or 0.48
+	local lCard = makeGlassCard(page, { Size = UDim2.new(sp, -5, 1, 0) })
+	local lSc = New("ScrollingFrame", {
+		Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 1, -16), BackgroundTransparency = 1,
+		BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = leftColor or T.Lime,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = lCard,
+	}, { New("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }) })
+	New("TextLabel", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = leftColor or T.Lime, Text = leftTitle, Parent = lSc })
+
+	local rCard = makeGlassCard(page, { Position = UDim2.new(sp, 5, 0, 0), Size = UDim2.new(1 - sp, -5, 1, 0) })
+	New("TextLabel", { Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = rightColor or T.Cyan, Text = rightTitle, Parent = rCard })
+	return lSc, rCard
+end
+
+function F.hubAddSwitch(parent, order, title, desc, key, onChange)
+	local box = New("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 42), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.28, BorderSizePixel = 0, Parent = parent }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }) })
+	New("TextLabel", { Position = UDim2.fromOffset(9, 4), Size = UDim2.new(1, -76, 0, 15), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = title, Parent = box })
+	New("TextLabel", { Position = UDim2.fromOffset(9, 19), Size = UDim2.new(1, -76, 0, 19), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = desc, Parent = box })
+	local btn = New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(58, 22), BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, Parent = box }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+	local function paint()
+		btn.BackgroundColor3 = C[key] and T.Lime or T.Card
+		btn.TextColor3 = C[key] and T.Ink or T.Muted
+		btn.Text = C[key] and "AKTIF" or "MATI"
+	end
+	paint()
+	UI.toggles[key] = paint
+	bindClick(btn, function()
+		C[key] = not C[key]; paint(); F.saveConfig()
+		if onChange then pcall(onChange, C[key]) end
+	end)
+	return btn
+end
+
+function F.hubAddBtn(parent, order, text, bg, tc, fn)
+	local b = New("TextButton", {
+		LayoutOrder = order, Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = bg or T.Lime, BorderSizePixel = 0,
+		Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = tc or T.Ink, Text = text, Parent = parent,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }) })
+	bindClick(b, fn)
+	return b
+end
+
+function F.hubMakeMonitor(rCard, initStatus, initStats, initLog)
+	local stLbl = New("TextLabel", { Position = UDim2.fromOffset(10, 28), Size = UDim2.new(1, -20, 0, 24), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = initStatus, Parent = rCard })
+	local statLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(10, 56), Size = UDim2.new(1, -20, 0, 68), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.14, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.CodeText, Text = initStats, Parent = rCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 7) }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+	local logLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(10, 130), Size = UDim2.new(1, -20, 1, -138), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.14, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.CodeText, Text = initLog, Parent = rCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }) })
+	return stLbl, statLbl, logLbl
+end
+
+function F.buildThemeFontPage(page)
+	local lSc, rCard = F.hubMakeDual(page, "TEMA WARNA (BLUE-CYAN SOFT)", T.Lime, "PILIH FONT & PREVIEW KONTRAS", T.Cyan, 0.48)
+	New("TextLabel", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Pilih mode Gelap atau Terang Blue-Cyan Soft. Seluruh teks, tombol & log otomatis ber-kontras tinggi (anti tertimbun warna latar).", Parent = lSc })
+
+	local tRow = New("Frame", { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 56), BackgroundTransparency = 1, Parent = lSc })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), Parent = tRow })
+	for _, td in ipairs({
+		{ id = "dark",  lbl = "DARK BLUE-CYAN\nNyaman Malam • Kontras Tinggi" },
+		{ id = "light", lbl = "LIGHT BLUE-CYAN\nCerah Soft • Teks Navy Tajam" },
+	}) do
+		local b = New("TextButton", {
+			Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0,
+			Font = Enum.Font.GothamBlack, TextSize = 9, TextWrapped = true, TextColor3 = T.Text, Text = td.lbl, Parent = tRow,
+		}, { New("UICorner", { CornerRadius = UDim.new(0, 9) }), New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.55 }) })
+		bindClick(b, function() F.applyTheme(td.id) end)
+		UI.themeBtns[td.id] = b
+	end
+
+	New("TextLabel", { LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "CEPAT ATUR BLUR KACA BELAKANG:", Parent = lSc })
+	local bRow = New("Frame", { LayoutOrder = 5, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Parent = lSc })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), Parent = bRow })
+	for _, bv in ipairs({ 0, 4, 8, 14 }) do
+		local b = New("TextButton", { Size = UDim2.new(0.25, -4, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Text, Text = "Blur " .. bv, Parent = bRow }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+		bindClick(b, function()
+			C.glassBlur = bv
+			if UI.blur then UI.blur.Size = bv; UI.blur.Enabled = ST.panelVisible and bv > 0 end
+			if UI.cfgBlurBox then UI.cfgBlurBox.Text = tostring(bv) end
+			F.saveConfig()
+		end)
+	end
+	F.hubAddBtn(lSc, 6, "BUKA PENGATURAN SISTEM & SYNC ->", T.CardSoft, T.Cyan, function() F.switchPage("config") end)
+
+	-- Kanan: 6 Preset Font + Live Preview Kontras
+	local fGrid = New("Frame", { Position = UDim2.fromOffset(10, 30), Size = UDim2.new(1, -20, 0, 74), BackgroundTransparency = 1, Parent = rCard })
+	New("UIGridLayout", { CellSize = UDim2.new(0.333, -4, 0, 32), CellPadding = UDim2.fromOffset(5, 5), Parent = fGrid })
+	for _, fk in ipairs({ "fredoka", "gotham", "nunito", "ubuntu", "source", "code" }) do
+		local fp = FONT_PRESETS[fk]
+		local fb = New("TextButton", {
+			BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10,
+			TextColor3 = T.Text, Text = fp.label, Parent = fGrid,
+		}, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+		fb.Font = fp.bold
+		bindClick(fb, function() F.applyFont(fk) end)
+		UI.fontBtns[fk] = fb
+	end
+
+	local prev = New("Frame", { Position = UDim2.fromOffset(10, 112), Size = UDim2.new(1, -20, 1, -120), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.10, BorderSizePixel = 0, Parent = rCard }, {
+		New("UICorner", { CornerRadius = UDim.new(0, 9) }), New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.55 }),
+	})
+	New("TextLabel", { Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 0, 20), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "AXAHUB v7.0 — PREVIEW TEMA & FONT", Parent = prev })
+	New("TextLabel", { Position = UDim2.fromOffset(10, 30), Size = UDim2.new(1, -20, 0, 32), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "Teks utama dijamin selalu terbaca tajam di atas kartu Dark maupun Light Blue-Cyan Soft.", Parent = prev })
+	New("TextLabel", { Position = UDim2.fromOffset(10, 66), Size = UDim2.new(1, -20, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Subteks / Keterangan: Kontras terjaga (>= 4.5:1)", Parent = prev })
+	New("TextLabel", { Position = UDim2.fromOffset(10, 86), Size = UDim2.fromOffset(120, 22), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = "TOMBOL AKSEN", Parent = prev }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+	New("TextLabel", { Position = UDim2.fromOffset(10, 114), Size = UDim2.new(1, -20, 1, -122), BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.CodeText, Text = "[LOG] 10:15 • Semua 12 tab & 9 engine sinkron 100%.\n[TIP] Klik tombol LIGHT / DARK di pojok kanan atas kapan saja!", Parent = prev })
+end
+
+function F.buildBadutPages(pMain, pList)
+	local lSc, rCard = F.hubMakeDual(pMain, "AUTO BADUT (NATIVE BOT + HEBOH x2)", T.Lime, "MONITOR AUTO BADUT", T.Cyan, 0.48)
+	F.hubAddSwitch(lSc, 2, "AKTIFKAN AUTO BADUT", "Nyalakan native jalanBot (4 jalur / Mode Gampang) 100% Full Combo.", "autoBadut", function(on)
+		if not on then pcall(F.releaseBadut); ST.badut.status = "MATI" else pcall(F.protectGuiFromOsu); ST.badut.status = "Aktif — menunggu panggung Badut..." end
+		pcall(F.renderHubTab, "badut", true)
+	end)
+	F.hubAddSwitch(lSc, 3, "AUTO HEBOH (SKOR x2)", "Otomatis picu nyalakanHeboh saat energi >= 50% untuk skor 2x lipat.", "badutAutoHeboh")
+	F.hubAddSwitch(lSc, 4, "AUTO WHAMMY (GOYANG TAHAN)", "Otomatis goyang saat note panjang (tahan) agar energi Heboh cepat penuh.", "badutAutoWhammy")
+	F.hubAddSwitch(lSc, 5, "AUTO MULAI & ULANG PLAYLIST", "Otomatis mulai lagu dari Playlist Badut & lanjut otomatis setelah hasil.", "badutAutoStart")
+	F.hubAddSwitch(lSc, 6, "ANTI-HIDE UI SAAT MAIN", "Whitelist GUI dari matikanHud() BadutUI & NgamenOsuUI.", "ngamenKeepGui", function(on)
+		if on then pcall(F.protectGuiFromOsu) end
+	end)
+	F.hubAddBtn(lSc, 7, "BUKA PLAYLIST & TOP 10 AHLI ->", T.Amber, T.Ink, function() F.switchPage("badut_list") end)
+
+	UI.badutStatusLbl, UI.badutStatsLbl, UI.badutLogLbl = F.hubMakeMonitor(rCard, "Status: MATI", "Lagu  : -\nMode  : -\nSkor  : 0 | Kombo x0 | Heboh: 0%", "Log Auto Badut v7.0 siap.")
+
+	-- SUBTAB 2: Playlist Lagu Badut + Top 10 Ahli
+	local plCard = makeGlassCard(pList, { Size = UDim2.new(0.52, -5, 1, 0) })
+	local plHead = New("Frame", { Position = UDim2.fromOffset(8, 6), Size = UDim2.new(1, -16, 0, 22), BackgroundTransparency = 1, Parent = plCard })
+	UI.badutPlaylistHdrLbl = New("TextLabel", { Size = UDim2.new(0.45, 0, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Amber, Text = "PLAYLIST BADUT (0)", Parent = plHead })
+	local plBtns = New("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0.55, 0, 1, 0), BackgroundTransparency = 1, Parent = plHead })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, Padding = UDim.new(0, 3), Parent = plBtns })
+	local bAll = New("TextButton", { Size = UDim2.fromOffset(48, 20), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Lime, Text = "SEMUA", Parent = plBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+	local bClr = New("TextButton", { Size = UDim2.fromOffset(44, 20), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Red, Text = "RESET", Parent = plBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+	UI.badutPlaylistModeBtn = New("TextButton", { Size = UDim2.fromOffset(48, 20), BackgroundColor3 = T.Purple, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = Color3.new(1, 1, 1), Text = "URUT", Parent = plBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+	bindClick(bAll, function()
+		local pl = {}
+		for _, lg in ipairs(F.getBadutSongList()) do table.insert(pl, tonumber(lg.id)) end
+		C.badutPlaylist = pl; ST.badut.playlistCursor = 1; F.saveConfig()
+		pcall(F.renderHubTab, "badut_list", true)
+	end)
+	bindClick(bClr, function()
+		C.badutPlaylist = {}; ST.badut.playlistCursor = 1; F.saveConfig()
+		pcall(F.renderHubTab, "badut_list", true)
+	end)
+	bindClick(UI.badutPlaylistModeBtn, function()
+		C.badutPlaylistMode = (C.badutPlaylistMode == "loop") and "urut" or "loop"
+		F.saveConfig(); F.syncControls()
+	end)
+	UI.badutSongListBox = New("ScrollingFrame", { Position = UDim2.fromOffset(8, 32), Size = UDim2.new(1, -16, 1, -40), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Lime, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = plCard }, {
+		New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }),
+		New("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }),
+	})
+
+	local lbCard = makeGlassCard(pList, { Position = UDim2.new(0.52, 5, 0, 0), Size = UDim2.new(0.48, -5, 1, 0) })
+	UI.badutBoardTitleLbl = New("TextLabel", { Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -76, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Amber, Text = "TOP 10 AHLI: -", Parent = lbCard })
+	local bKejar = New("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 5), Size = UDim2.fromOffset(58, 19), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Ink, Text = "KEJAR!", Parent = lbCard }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+	bindClick(bKejar, function()
+		local sid = ST.badut.selectedSongId or ST.badut.lastSongId
+		if sid then F.playBadutSongNow(sid) else F.notify("Auto Badut", "Pilih lagu Badut di kiri dulu!", 3) end
+	end)
+	UI.badutBoardGapLbl = New("TextLabel", { Position = UDim2.fromOffset(10, 26), Size = UDim2.new(1, -20, 0, 15), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Cyan, Text = "Rekor: BELUM MAIN | #10: - | #1: -", Parent = lbCard })
+	UI.badutBoardScroll = New("ScrollingFrame", { Position = UDim2.fromOffset(8, 44), Size = UDim2.new(1, -16, 1, -52), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Amber, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = lbCard }, {
+		New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }),
+		New("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }),
+	})
+end
+
+function F.buildSemirPages(pMain, pInfo)
+	local lSc, rCard = F.hubMakeDual(pMain, "AUTO SEMIR SEPATU (3 BINTANG 6/6)", T.Lime, "MONITOR AUTO SEMIR", T.Cyan, 0.48)
+	F.hubAddSwitch(lSc, 2, "AKTIFKAN AUTO SEMIR", "Otomatis Sikat (12x) -> Tahan Zona Hijau (76%) -> Gosok Kinclong (5.5/d).", "autoSemir", function(on)
+		if not on then ST.semir.tahanStart = 0; ST.semir.status = "MATI" else ST.semir.status = "Aktif — menunggu pelanggan Semir..." end
+		pcall(F.renderHubTab, "semir", true)
+	end)
+	F.hubAddSwitch(lSc, 3, "AUTO MULAI SEMIR (SIAGA)", "Otomatis panggil Semir:FireServer('mulai') jika belum sedang menyemir.", "semirAutoMulai")
+	F.hubAddBtn(lSc, 4, "MULAI SEMIR SEKARANG", T.Cyan, T.Ink, function()
+		local rem = getRemoteCached(ST.semir, "remote", "Semir")
+		if rem then pcall(function() rem:FireServer("mulai") end); F.pushModLog(ST.semir, "Manual: Semir('mulai')", UI.semirLogLbl)
+		else F.notify("Auto Semir", "Remotes.Semir tidak ditemukan!", 3) end
+	end)
+	UI.semirStatusLbl, UI.semirStatsLbl, UI.semirLogLbl = F.hubMakeMonitor(rCard, "Status: MATI", "Tahap   : -\nSelesai : 0 pelanggan (3 Bintang)\nAlat    : -", "Log Auto Semir v7.0 siap.")
+
+	local iCard = makeGlassCard(pInfo, { Size = UDim2.fromScale(1, 1) })
+	New("TextLabel", { Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -24, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "DAFTAR ALAT SEMIR & KALIBRASI 3 BINTANG (6/6)", Parent = iCard })
+	UI.semirInfoLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(12, 30), Size = UDim2.new(1, -24, 1, -40), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.12, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.CodeText, Text = "Memuat SemirData...", Parent = iCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }) })
+end
+
+function F.buildAmplopPages(pMain, pLog)
+	local lSc, rCard = F.hubMakeDual(pMain, "AUTO AMPLOP EVENT (ADMIN ABUSE)", T.Lime, "MONITOR MAGNET AMPLOP", T.Cyan, 0.48)
+	F.hubAddSwitch(lSc, 2, "AKTIFKAN MAGNET AMPLOP", "Deteksi tag AmplopAbuse (prioritas JUMBO!) -> firetouchinterest + sedot.", "autoAmplop", function(on)
+		if not on then ST.amplop.status = "MATI" else ST.amplop.status = "Siaga Event Admin Abuse..." end
+		pcall(F.renderHubTab, "amplop", true)
+	end)
+	F.hubAddSwitch(lSc, 3, "KEMBALI KE POSISI SEMULA", "Otomatis kembalikan posisi karakter setelah semua amplop habis.", "amplopReturnPos")
+	F.hubAddBtn(lSc, 4, "SEDOT AMPLOP SEKARANG (1x)", T.Amber, T.Ink, function()
+		local prev = C.autoAmplop; C.autoAmplop = true; ST.amplop.lastStep = 0
+		pcall(F.stepAutoAmplop); C.autoAmplop = prev
+		pcall(F.renderHubTab, "amplop", true)
+	end)
+	UI.amplopStatusLbl, UI.amplopStatsLbl, UI.amplopLogLbl = F.hubMakeMonitor(rCard, "Status: MATI", "Aktif di Map : 0 Amplop (0 Jumbo)\nTerkumpul    : 0 (0 Jumbo)\nPosisi Balik : Tersimpan saat aktif", "Log Auto Amplop Event siap.")
+
+	local r2 = makeGlassCard(pLog, { Size = UDim2.fromScale(1, 1) })
+	New("TextLabel", { Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -24, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Amber, Text = "RADAR AMPLOP AKTIF (CollectionService: AmplopAbuse)", Parent = r2 })
+	UI.amplopRadarLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(12, 30), Size = UDim2.new(1, -24, 1, -40), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.12, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.CodeText, Text = "Belum ada Amplop Event aktif di map.", Parent = r2,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }) })
+end
+
+function F.buildKarierPages(pMain, pKlaim)
+	local lSc, rCard = F.hubMakeDual(pMain, "KARIER MANAGER (1-KLIK PINDAH)", T.Lime, "STATUS 4 KARIER & LOG", T.Cyan, 0.48)
+	New("TextLabel", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Pindah pekerjaan secara instan dari mana saja via Remotes.Kerja('pilih', job).", Parent = lSc })
+	local jGrid = New("Frame", { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 68), BackgroundTransparency = 1, Parent = lSc })
+	New("UIGridLayout", { CellSize = UDim2.new(0.5, -3, 0, 30), CellPadding = UDim2.fromOffset(5, 5), Parent = jGrid })
+	for _, job in ipairs({ "Pengemis", "Pengamen", "Semir", "Badut" }) do
+		local b = New("TextButton", { BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Text, Text = "PILIH: " .. job:upper(), Parent = jGrid }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+		bindClick(b, function() F.switchJobNow(job); pcall(F.renderHubTab, "karier", true) end)
+	end
+	F.hubAddBtn(lSc, 4, "KLAIM SEMUA HADIAH LV 2-20 SEKARANG", T.Lime, T.Ink, function()
+		task.spawn(function() F.claimAllKarierRewards(true); if ST.alive then pcall(F.renderHubTab, ST.activePage, true) end end)
+	end)
+	F.hubAddBtn(lSc, 5, "BUKA TAB AUTO KLAIM LV 2-20 ->", T.CardSoft, T.Cyan, function() F.switchPage("karier_klaim") end)
+
+	UI.karierStatusLbl, UI.karierBoardLbl, UI.karierLogLbl = F.hubMakeMonitor(rCard, "Status: Siap", "Memuat level 4 karier...", "Log Karier Manager siap.")
+
+	local klCard = makeGlassCard(pKlaim, { Size = UDim2.fromScale(1, 1) })
+	local klSc = New("ScrollingFrame", { Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -24, 0, 90), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = klCard }, { New("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }) })
+	F.hubAddSwitch(klSc, 1, "AUTO KLAIM HADIAH KARIER LV 2-20", "Cek tiap 20 detik & otomatis klaim semua hadiah LV 2-20 yang terbuka.", "autoKlaimKarier")
+	F.hubAddBtn(klSc, 2, "SCAN & KLAIM HADIAH SEKARANG", T.Lime, T.Ink, function()
+		task.spawn(function() F.claimAllKarierRewards(true); if ST.alive then pcall(F.renderHubTab, "karier_klaim", true) end end)
+	end)
+	UI.karierKlaimLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(12, 104), Size = UDim2.new(1, -24, 1, -112), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.12, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.CodeText, Text = "Memuat daftar hadiah karier...", Parent = klCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }) })
+end
+
+function F.buildMisiPages(pMain, pInfo)
+	local lSc, rCard = F.hubMakeDual(pMain, "AUTO KLAIM MISI HARIAN & LOGIN", T.Lime, "MONITOR KLAIM MISI", T.Cyan, 0.48)
+	F.hubAddSwitch(lSc, 2, "AKTIFKAN AUTO KLAIM MISI", "Cek otomatis tiap 15 detik: Misi Harian, Bonus 3/3, Login Streak & Grup.", "autoKlaimMisi")
+	F.hubAddBtn(lSc, 3, "CEK & KLAIM SEMUA MISI SEKARANG", T.Lime, T.Ink, function()
+		task.spawn(function() F.runClaimMisiNow(true); if ST.alive then pcall(F.renderHubTab, ST.activePage, true) end end)
+	end)
+	F.hubAddBtn(lSc, 4, "LIHAT DETAIL STATUS HARIAN ->", T.CardSoft, T.Cyan, function() F.switchPage("misi_info") end)
+
+	UI.misiStatusLbl, UI.misiStatsLbl, UI.misiLogLbl = F.hubMakeMonitor(rCard, "Status: Siap", "Harian : -\nLogin  : -\nKlaim  : 0 hadiah", "Log Auto Klaim Misi siap.")
+
+	local m2 = makeGlassCard(pInfo, { Size = UDim2.fromScale(1, 1) })
+	New("TextLabel", { Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -150, 0, 18), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "DETAIL STATUS MISI HARIAN, LOGIN & GRUP", Parent = m2 })
+	local bRef = New("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 6), Size = UDim2.fromOffset(126, 22), BackgroundColor3 = T.Cyan, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = "REFRESH & KLAIM", Parent = m2 }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+	bindClick(bRef, function() task.spawn(function() F.runClaimMisiNow(true); if ST.alive then pcall(F.renderHubTab, "misi_info", true) end end) end)
+	UI.misiDetailLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(12, 34), Size = UDim2.new(1, -24, 1, -44), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.12, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.CodeText, Text = "Klik REFRESH & KLAIM untuk membaca snapshot Remotes.Misi('info').", Parent = m2,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }) })
+end
+
+function F.buildRongsokPages(pMain, pInfo)
+	local lSc, rCard = F.hubMakeDual(pMain, "AUTO MULUNG RONGSOK + SETOR", T.Lime, "MONITOR MULUNG RONGSOK", T.Cyan, 0.48)
+	F.hubAddSwitch(lSc, 2, "AKTIFKAN AUTO MULUNG RONGSOK", "Teleport & pungut sampah workspace.Rongsok via fireproximityprompt.", "autoRongsok", function(on)
+		if not on then ST.rongsok.status = "MATI" else ST.rongsok.status = "Aktif — mencari rongsok..." end
+		pcall(F.renderHubTab, "rongsok", true)
+	end)
+	F.hubAddSwitch(lSc, 3, "AUTO SETOR KE CAK PUL SAAT PENUH", "Otomatis pindah ke Cak Pul & setor ketika karung mencapai kapasitas maks.", "rongsokAutoSetor")
+	F.hubAddBtn(lSc, 4, "SETOR KE CAK PUL SEKARANG", T.Amber, T.Ink, function()
+		task.spawn(function() F.setorRongsokNow(); if ST.alive then pcall(F.renderHubTab, ST.activePage, true) end end)
+	end)
+	UI.rongsokStatusLbl, UI.rongsokStatsLbl, UI.rongsokLogLbl = F.hubMakeMonitor(rCard, "Status: MATI", "Karung : 0/0\nPungut : 0 item | Setor: 0x\nRadar  : 0 sampah aktif", "Log Auto Rongsok siap.")
+
+	local r2 = makeGlassCard(pInfo, { Size = UDim2.fromScale(1, 1) })
+	New("TextLabel", { Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -24, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "KARUNG & RADAR SAMPAH (workspace.Rongsok)", Parent = r2 })
+	UI.rongsokRadarLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(12, 30), Size = UDim2.new(1, -24, 1, -40), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.12, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.CodeText, Text = "Memindai workspace.Rongsok...", Parent = r2,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }) })
+end
+
+function F.buildTasPages(pMain, pUpg)
+	local lSc, rCard = F.hubMakeDual(pMain, "AUTO BUFF TAS & UPGRADE SKILL", T.Lime, "MONITOR TAS & UPGRADE", T.Cyan, 0.48)
+	F.hubAddSwitch(lSc, 2, "AUTO AKTIFKAN AMPLOP 2x", "Otomatis pakai Amplop di Tas saat Buff Amplop belum aktif (cek tiap 12d).", "autoBuffAmplop")
+	F.hubAddSwitch(lSc, 3, "AUTO BELI UPGRADE SKILL TREE", "Otomatis beli semua node Upgrade yang uang/tutup botolnya mencukupi.", "autoUpgrade")
+	F.hubAddBtn(lSc, 4, "BELI SEMUA UPGRADE SEKARANG", T.Lime, T.Ink, function()
+		task.spawn(function() F.buyAllUpgradesNow(true); if ST.alive then pcall(F.renderHubTab, ST.activePage, true) end end)
+	end)
+	F.hubAddBtn(lSc, 5, "BUKA JIMAT & DAFTAR UPGRADE ->", T.CardSoft, T.Cyan, function() F.switchPage("tas_upg") end)
+	UI.tasStatusLbl, UI.tasStatsLbl, UI.tasLogLbl = F.hubMakeMonitor(rCard, "Status: Siap", "Amplop : 0 | Tutup Botol: 0\nUang   : Rp0\nAuto   : 0 amplop, 0 upgrade", "Log Auto Buff Tas & Upgrade siap.")
+
+	local uSc, uRight = F.hubMakeDual(pUpg, "PAKAI JIMAT CEPAT (1-KLIK)", T.Amber, "STATUS SKILL TREE UPGRADE", T.Lime, 0.45)
+	New("TextLabel", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Daftar Jimat dari atribut Tas kamu. Klik untuk mengaktifkan langsung via Remotes.Tas.", Parent = uSc })
+	UI.tasJimatRow = New("Frame", { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 180), BackgroundTransparency = 1, Parent = uSc }, { New("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }) })
+	UI.tasUpgLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(10, 30), Size = UDim2.new(1, -20, 1, -38), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.12, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.CodeText, Text = "Memuat UpgradeData...", Parent = uRight,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+end
+
+function F.buildGelasPages(pMain, pInfo)
+	local lSc, rCard = F.hubMakeDual(pMain, "AUTO GELAS BOLA (SUIKA AI)", T.Lime, "MONITOR SUIKA MERGE AI", T.Cyan, 0.48)
+	F.hubAddSwitch(lSc, 2, "AKTIFKAN AUTO GELAS BOLA", "Cari kolom jatuh terbaik (gabung tier sama & anti tumpuk) lalu jatuhkan otomatis.", "autoGelasBola", function(on)
+		if not on then ST.gelas.status = "MATI" else ST.gelas.status = "Aktif — buka HP > Gelas Bola..." end
+		pcall(F.renderHubTab, "gelas", true)
+	end)
+	F.hubAddSwitch(lSc, 3, "AUTO LANJUT / MAIN LAGI", "Otomatis mulai ronde baru ketika permainan Gelas Bola selesai.", "gelasAutoLanjut")
+	New("TextLabel", { LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Cara pakai: Buka aplikasi HP > Gelas Bola di game, lalu aktifkan switch di atas. AI mengarahkan posisi X jatuh langsung ke engine GelasBolaApp.", Parent = lSc })
+	UI.gelasStatusLbl, UI.gelasStatsLbl, UI.gelasLogLbl = F.hubMakeMonitor(rCard, "Status: MATI", "Skor   : 0 | Rekor: 0\nBola   : 0 di gelas | Drop: 0\nEngine : Menunggu GelasBolaApp", "Log Auto Gelas Bola siap.")
+
+	local g2 = makeGlassCard(pInfo, { Size = UDim2.fromScale(1, 1) })
+	New("TextLabel", { Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -24, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "TELEMETRI FISIKA GELAS BOLA", Parent = g2 })
+	UI.gelasInfoLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(12, 30), Size = UDim2.new(1, -24, 1, -40), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.12, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.CodeText, Text = "Buka aplikasi HP > Gelas Bola untuk melihat fisika bola live.", Parent = g2,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }) })
+end
+
+function F.buildRebirthPages(pMain, pBuff)
+	local lSc, rCard = F.hubMakeDual(pMain, "MONITOR REBIRTH & AKSI AMAN", T.Lime, "DETAIL HARGA & MULTIPLIER", T.Amber, 0.46)
+	New("TextLabel", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 38), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Rebirth TIDAK dijalankan otomatis agar uang tidak hilang tanpa sengaja. Gunakan tombol konfirmasi 2x klik di bawah bila siap.", Parent = lSc })
+	local confirmTs = 0
+	local rbBtn = nil
+	rbBtn = F.hubAddBtn(lSc, 3, "REBIRTH SEKARANG (KLIK 2x)", T.Amber, T.Ink, function()
+		local now = os.clock()
+		if (now - confirmTs) > 4.0 then
+			confirmTs = now
+			if rbBtn then rbBtn.Text = "KLIK LAGI UTK KONFIRMASI!"; rbBtn.BackgroundColor3 = T.Red; rbBtn.TextColor3 = Color3.new(1, 1, 1) end
+			task.delay(4.1, function()
+				if rbBtn and rbBtn.Parent and (os.clock() - confirmTs) >= 4.0 then
+					rbBtn.Text = "REBIRTH SEKARANG (KLIK 2x)"; rbBtn.BackgroundColor3 = T.Amber; rbBtn.TextColor3 = T.Ink
+				end
+			end)
+			return
+		end
+		confirmTs = 0
+		if rbBtn then rbBtn.Text = "REBIRTH SEKARANG (KLIK 2x)"; rbBtn.BackgroundColor3 = T.Amber; rbBtn.TextColor3 = T.Ink end
+		task.spawn(function()
+			local rem = getRemoteCached(ST.rebirth, "remote", "Rebirth")
+			if not rem then F.notify("Rebirth", "Remotes.Rebirth tidak ditemukan!", 3); return end
+			local ok, res = pcall(function() return rem:InvokeServer() end)
+			F.notify("Rebirth", ok and ("Hasil: " .. tostring(res)) or ("Gagal: " .. tostring(res)), 4)
+			if ST.alive then pcall(F.renderHubTab, "rebirth", true) end
+		end)
+	end)
+	F.hubAddBtn(lSc, 4, "LIHAT BUFF SEGAR RUMAH ->", T.CardSoft, T.Cyan, function() F.switchPage("rebirth_buff") end)
+
+	UI.rebirthMainLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(10, 30), Size = UDim2.new(1, -20, 1, -38), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.12, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.CodeText, Text = "Memuat data Rebirth...", Parent = rCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }) })
+
+	local bCard = makeGlassCard(pBuff, { Size = UDim2.fromScale(1, 1) })
+	New("TextLabel", { Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -24, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Cyan, Text = "MONITOR BUFF SEGAR RUMAH (TIMER LIVE)", Parent = bCard })
+	UI.rebirthBuffLbl = New("TextLabel", {
+		Position = UDim2.fromOffset(12, 30), Size = UDim2.new(1, -24, 1, -40), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.12, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.CodeText, Text = "Memuat Buff Segar Rumah...", Parent = bCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }) })
+end
+
+function F.buildAllHubPages()
+	local steps = {
+		{ "ThemeFont", function() F.buildThemeFontPage(UI.pages.config_theme) end },
+		{ "Badut",     function() F.buildBadutPages(UI.pages.badut, UI.pages.badut_list) end },
+		{ "Semir",     function() F.buildSemirPages(UI.pages.semir, UI.pages.semir_info) end },
+		{ "Amplop",    function() F.buildAmplopPages(UI.pages.amplop, UI.pages.amplop_log) end },
+		{ "Karier",    function() F.buildKarierPages(UI.pages.karier, UI.pages.karier_klaim) end },
+		{ "Misi",      function() F.buildMisiPages(UI.pages.misi, UI.pages.misi_info) end },
+		{ "Rongsok",   function() F.buildRongsokPages(UI.pages.rongsok, UI.pages.rongsok_info) end },
+		{ "Tas",       function() F.buildTasPages(UI.pages.tas, UI.pages.tas_upg) end },
+		{ "Gelas",     function() F.buildGelasPages(UI.pages.gelas, UI.pages.gelas_info) end },
+		{ "Rebirth",   function() F.buildRebirthPages(UI.pages.rebirth, UI.pages.rebirth_buff) end },
+	}
+	for _, s in ipairs(steps) do
+		local ok, err = pcall(s[2])
+		if not ok then warn("[FlopAI] HubPage " .. s[1] .. " err:", err) end
+	end
+end
+
+-- Renderer terpisah untuk Badut Playlist & Top 10 Ahli (Row Pooling)
+function F.renderBadutList(force)
+	local bd = ST.badut
+	local now = os.clock()
+	if not force and (now - bd.lastListRefresh) < 1.5 then return end
+	bd.lastListRefresh = now
+	local songs = F.getBadutSongList()
+	if not bd.selectedSongId and #songs > 0 then bd.selectedSongId = tonumber(songs[1].id) end
+	if UI.badutPlaylistHdrLbl and UI.badutPlaylistHdrLbl.Parent then
+		UI.badutPlaylistHdrLbl.Text = ("PLAYLIST BADUT (%d/%d)"):format(type(C.badutPlaylist) == "table" and #C.badutPlaylist or 0, #songs)
+	end
+	local isLight = (C.uiTheme == "light")
+	if UI.badutSongListBox and UI.badutSongListBox.Parent then
+		for i, lg in ipairs(songs) do
+			local row = UI.badutSongRows[i]
+			if not row then
+				local f = New("Frame", { LayoutOrder = i, Size = UDim2.new(1, 0, 0, 24), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.4, BorderSizePixel = 0, Parent = UI.badutSongListBox }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+				local chk = New("TextButton", { Position = UDim2.fromOffset(3, 2), Size = UDim2.fromOffset(20, 20), BackgroundColor3 = T.Card, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Muted, Text = "", Parent = f }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+				local sel = New("TextButton", { Position = UDim2.fromOffset(26, 0), Size = UDim2.new(1, -28, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "", Parent = f })
+				row = { frame = f, chk = chk, sel = sel, songId = nil }
+				bindClick(chk, function()
+					if not row.songId then return end
+					F.toggleBadutPlaylist(row.songId); pcall(F.renderBadutList, true)
+				end)
+				bindClick(sel, function()
+					if not row.songId then return end
+					ST.badut.selectedSongId = row.songId; pcall(F.renderBadutList, true)
+				end)
+				UI.badutSongRows[i] = row
+			end
+			local sid = tonumber(lg.id)
+			local inPl = F.isBadutSongInPlaylist(sid)
+			local isSel = (tonumber(bd.selectedSongId) == sid)
+			local myS, myH = F.getMyBadutRecord(sid)
+			local rec = myS and (F.formatScoreDot(myS) .. (myH and (" " .. tostring(myH)) or "")) or "Belum"
+			row.songId = sid; row.frame.Visible = true
+			row.frame.BackgroundColor3 = isSel and (isLight and Color3.fromRGB(186, 226, 250) or Color3.fromRGB(40, 74, 118)) or T.CardSoft
+			row.frame.BackgroundTransparency = isSel and 0.10 or 0.44
+			row.chk.BackgroundColor3 = inPl and T.Lime or T.Card
+			row.chk.TextColor3 = inPl and T.Ink or T.Muted
+			row.chk.Text = inPl and "V" or ""
+			row.sel.TextColor3 = isSel and T.Lime or T.Text
+			row.sel.Text = ("%d. %s [%s] • %s"):format(i, tostring(lg.judul or sid), F.formatDurMMSS(lg.dur), rec)
+		end
+		for i = #songs + 1, #UI.badutSongRows do UI.badutSongRows[i].frame.Visible = false end
+	end
+	local selSong = nil
+	for _, lg in ipairs(songs) do if tonumber(lg.id) == tonumber(bd.selectedSongId) then selSong = lg; break end end
+	if UI.badutBoardTitleLbl and UI.badutBoardTitleLbl.Parent then
+		UI.badutBoardTitleLbl.Text = "TOP 10 AHLI: " .. tostring(selSong and selSong.judul or "-")
+		local entries, myRank = F.readBadutLeaderboard(selSong and selSong.id)
+		local myS, myH = selSong and F.getMyBadutRecord(selSong.id) or nil, nil
+		local top1 = entries[1] and (tonumber(entries[1].nilai or entries[1].skor) or 0) or 0
+		local top10 = entries[math.min(10, #entries)] and (tonumber(entries[math.min(10, #entries)].nilai or entries[math.min(10, #entries)].skor) or 0) or 0
+		if UI.badutBoardGapLbl then
+			UI.badutBoardGapLbl.Text = ("Kamu: %s [%s] | #10: %s | #1: %s"):format(
+				myS and (F.formatScoreDot(myS) .. (myH and (" " .. myH) or "")) or "BELUM MAIN",
+				myRank and ("#" .. myRank) or "Belum Top 10",
+				top10 > 0 and F.formatScoreDot(top10) or "-", top1 > 0 and F.formatScoreDot(top1) or "-"
+			)
+		end
+		if UI.badutBoardScroll then
+			local myUid = S.LocalPlayer and S.LocalPlayer.UserId
+			local count = math.min(10, #entries)
+			for i = 1, math.max(count, 1) do
+				local br = UI.badutBoardRows[i]
+				if not br then
+					local rf = New("Frame", { LayoutOrder = i, Size = UDim2.new(1, 0, 0, 18), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.5, BorderSizePixel = 0, Parent = UI.badutBoardScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+					local lft = New("TextLabel", { Position = UDim2.fromOffset(6, 0), Size = UDim2.new(0.68, -6, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "", Parent = rf })
+					local rgt = New("TextLabel", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 0), Size = UDim2.new(0.32, -4, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = T.Amber, Text = "", Parent = rf })
+					br = { frame = rf, left = lft, right = rgt }; UI.badutBoardRows[i] = br
+				end
+				if count == 0 and i == 1 then
+					br.frame.Visible = true; br.frame.BackgroundColor3 = T.CardSoft; br.left.TextColor3 = T.Muted
+					br.left.Text = "Belum ada data PeringkatBadut untuk lagu ini."; br.right.Text = "-"
+				else
+					local e = entries[i]
+					local isMe = myUid and (tonumber(e.uid or e.id) == myUid)
+					br.frame.Visible = true
+					br.frame.BackgroundColor3 = isMe and (isLight and Color3.fromRGB(209, 250, 229) or Color3.fromRGB(28, 76, 56)) or (i <= 3 and (isLight and Color3.fromRGB(254, 243, 199) or Color3.fromRGB(64, 54, 28)) or T.CardSoft)
+					br.left.TextColor3 = isMe and T.Green or T.Text
+					br.left.Text = ("#%d  %s%s"):format(i, tostring(e.nama or e.user or "Pemain"), isMe and " (KAMU)" or "")
+					br.right.Text = F.formatScoreDot(tonumber(e.nilai or e.skor) or 0)
+				end
+			end
+			for i = math.max(count, 1) + 1, #UI.badutBoardRows do UI.badutBoardRows[i].frame.Visible = false end
+		end
+	end
+end
+
+-- Renderer dinamis semua tab hub v7.0 (ringan: hanya render tab yang sedang dibuka!)
+function F.renderHubTab(pageId, force)
+	local lp = S.LocalPlayer
+	if pageId == "badut" then
+		local bd = ST.badut
+		if UI.badutStatusLbl then UI.badutStatusLbl.Text = "Status: " .. tostring(C.autoBadut and bd.status or "MATI") end
+		if UI.badutStatsLbl then
+			local st = bd.session
+			if st and type(st.lagu) == "table" then
+				UI.badutStatsLbl.Text = ("Lagu  : %s\nSkor  : %s | Kombo x%d | Bot: %s\nHeboh : %.0f%% (%s) | Total Heboh: %dx"):format(
+					tostring(st.lagu.judul or "-"), F.formatScoreDot(tonumber(st.skor) or 0), tonumber(st.kombo) or 0,
+					st.bot and "NATIVE ON" or "Standby", (tonumber(st.energi) or 0) * 100, st.heboh and "AKTIF x2" or "Isi", bd.hebohCount
+				)
+			else
+				UI.badutStatsLbl.Text = ("Mode    : %s | Heboh Auto: %s | Whammy: %s\nGampang : %d ketuk | Heboh Aktif: %dx\nRemote  : %s"):format(
+					C.autoBadut and "AKTIF" or "MATI", C.badutAutoHeboh and "ON" or "OFF", C.badutAutoWhammy and "ON" or "OFF",
+					bd.gampangHits, bd.hebohCount, getRemoteCached(bd, "remote", "Badut") and "SIAP" or "Belum"
+				)
+			end
+		end
+	elseif pageId == "badut_list" then
+		F.renderBadutList(force)
+	elseif pageId == "semir" or pageId == "semir_info" then
+		local sm = ST.semir
+		local lv = lp and tonumber(lp:GetAttribute("KerjaLv_Semir")) or 1
+		local alat = lp and tostring(lp:GetAttribute("SemirPakai") or "Kain Lap") or "-"
+		if UI.semirStatusLbl then UI.semirStatusLbl.Text = "Status: " .. tostring(C.autoSemir and sm.status or "MATI") end
+		if UI.semirStatsLbl then
+			local thp = sm.stateTbl and tostring(sm.stateTbl.tahap or "-") or "Idle"
+			UI.semirStatsLbl.Text = ("Tahap   : %s | Pelanggan Selesai: %d\nKarier  : Semir LV %d | Alat: %s\nHook UI : Sikat=%s Tahan=%s Gosok=%s"):format(
+				thp, sm.doneCount, lv, alat, sm.sikatFn and "OK" or "-", sm.tahanFn and "OK" or "-", sm.gosokFn and "OK" or "-"
+			)
+		end
+		if pageId == "semir_info" and UI.semirInfoLbl then
+			local sd = getModuleCached(sm, "data", "SemirData")
+			local lines = { ("Karier Semir: LV %d | Alat Aktif: %s | Selesai Sesi: %d"):format(lv, alat, sm.doneCount), "Kalibrasi 3 Bintang (6/6): Sikat 12x @0.11d -> Tahan 1.15d (76.7%) -> Gosok @0.18d (5.5/d)", "" }
+			if sd and type(sd.ALAT) == "table" then
+				table.insert(lines, "Daftar Alat SemirData:")
+				for _, a in ipairs(sd.ALAT) do
+					table.insert(lines, ("• %s | Harga: %s | Bonus: %s"):format(tostring(a.nama or a.id), F.formatRp(tonumber(a.harga) or 0), tostring(a.bonus or a.kali or "-")))
+				end
+			else
+				table.insert(lines, "SemirData belum dimuat di server/client.")
+			end
+			UI.semirInfoLbl.Text = table.concat(lines, "\n")
+		end
+	elseif pageId == "amplop" or pageId == "amplop_log" then
+		local am = ST.amplop
+		local okCS, cs = pcall(function() return game:GetService("CollectionService") end)
+		local list = (okCS and cs and select(2, pcall(function() return cs:GetTagged("AmplopAbuse") end))) or {}
+		local nAct, nJumbo = 0, 0
+		local hrp = lp and lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+		local rLines = {}
+		if type(list) == "table" then
+			for _, p in ipairs(list) do
+				if p and p.Parent and p:IsA("BasePart") then
+					nAct += 1
+					local jb = p:GetAttribute("Jumbo") == true
+					if jb then nJumbo += 1 end
+					if #rLines < 14 then
+						local dist = hrp and math.floor((p.Position - hrp.Position).Magnitude) or 0
+						table.insert(rLines, ("• %s (%dm)"):format(jb and "[JUMBO!]" or "Amplop", dist))
+					end
+				end
+			end
+		end
+		if UI.amplopStatusLbl then UI.amplopStatusLbl.Text = "Status: " .. tostring(C.autoAmplop and am.status or "MATI") end
+		if UI.amplopStatsLbl then UI.amplopStatsLbl.Text = ("Aktif di Map : %d Amplop (%d Jumbo)\nTerkumpul    : %d total (%d Jumbo)\nAuto Kembali : %s"):format(nAct, nJumbo, am.collected, am.jumbo, C.amplopReturnPos and "AKTIF" or "MATI") end
+		if pageId == "amplop_log" and UI.amplopRadarLbl then
+			UI.amplopRadarLbl.Text = #rLines > 0 and table.concat(rLines, "\n") or ("Tidak ada AmplopAbuse aktif di map saat ini.\nTotal disedot sesi ini: %d (%d Jumbo)"):format(am.collected, am.jumbo)
+		end
+	elseif pageId == "karier" or pageId == "karier_klaim" then
+		local k = ST.karier
+		if UI.karierStatusLbl then UI.karierStatusLbl.Text = "Status: " .. tostring(k.status) end
+		local curJob = lp and tostring(lp:GetAttribute("Kerja") or "-") or "-"
+		local lines, kLines = { "Pekerjaan Aktif: " .. curJob }, { "Status Klaim Hadiah LV 2-20 (Total diklaim sesi: " .. k.claimed .. "):" }
+		local claimedMap = {}
+		local rawK = lp and lp:GetAttribute("KerjaKlaim")
+		if type(rawK) == "string" and rawK ~= "" then
+			local ok, dec = pcall(function() return S.HttpService:JSONDecode(rawK) end)
+			if ok and type(dec) == "table" then claimedMap = dec end
+		end
+		for _, job in ipairs({ "Pengemis", "Pengamen", "Semir", "Badut" }) do
+			local lv = lp and tonumber(lp:GetAttribute("KerjaLv_" .. job)) or 1
+			local xp = lp and tonumber(lp:GetAttribute("KerjaXp_" .. job)) or 0
+			table.insert(lines, ("• %-9s : LV %2d | XP %s"):format(job, lv, F.formatScoreDot(xp)))
+			local got = type(claimedMap[job]) == "table" and claimedMap[job] or {}
+			local nGot = 0
+			for _ in pairs(got) do nGot += 1 end
+			table.insert(kLines, ("• %-9s : LV %2d | Sudah diklaim: %d hadiah"):format(job, lv, nGot))
+		end
+		if UI.karierBoardLbl then UI.karierBoardLbl.Text = table.concat(lines, "\n") end
+		if UI.karierKlaimLbl then UI.karierKlaimLbl.Text = table.concat(kLines, "\n") end
+	elseif pageId == "misi" or pageId == "misi_info" then
+		local ms = ST.misi
+		if UI.misiStatusLbl then UI.misiStatusLbl.Text = "Status: " .. tostring(ms.status) end
+		local sn = ms.snap
+		if UI.misiStatsLbl then
+			local nDone, nTot = 0, 0
+			if sn and type(sn.harian) == "table" then
+				for _, m in ipairs(sn.harian) do nTot += 1; if (tonumber(m.progres) or 0) >= (tonumber(m.target) or 1) then nDone += 1 end end
+			end
+			UI.misiStatsLbl.Text = ("Misi Harian : %d/%d selesai | Auto: %s\nLogin Streak: Hari %s | Total Klaim: %d\nBonus Grup  : %s"):format(
+				nDone, nTot, C.autoKlaimMisi and "AKTIF" or "MATI",
+				tostring((sn and sn.login and sn.login.hari) or "-"), ms.claimed,
+				(sn and sn.grup and sn.grup.sudah) and "Sudah" or "Cek/Siap"
+			)
+		end
+		if pageId == "misi_info" and UI.misiDetailLbl then
+			if not sn then
+				UI.misiDetailLbl.Text = "Belum ada data snapshot Misi. Klik REFRESH & KLAIM di atas."
+			else
+				local dl = { "=== MISI HARIAN ===" }
+				for i, m in ipairs(sn.harian or {}) do
+					table.insert(dl, ("%d. %s : %d/%d [%s]"):format(i, tostring(m.judul or m.id or "Misi"), tonumber(m.progres) or 0, tonumber(m.target) or 0, m.sudah and "KLAIM" or "PROGRES"))
+				end
+				table.insert(dl, "")
+				table.insert(dl, ("Bonus 3/3: %s | Login Hari-%s (%s) | Grup: %s"):format(
+					(sn.bonus and sn.bonus.sudah) and "Sudah" or "Belum",
+					tostring((sn.login and sn.login.hari) or "-"),
+					(sn.login and sn.login.bisa) and "SIAP KLAIM!" or "Sudah/Tunggu",
+					(sn.grup and sn.grup.sudah) and "Sudah" or "Belum"
+				))
+				UI.misiDetailLbl.Text = table.concat(dl, "\n")
+			end
+		end
+	elseif pageId == "rongsok" or pageId == "rongsok_info" then
+		local rg = ST.rongsok
+		local isi = lp and tonumber(lp:GetAttribute("KarungIsi")) or 0
+		local kap = lp and tonumber(lp:GetAttribute("KarungKapasitas")) or 10
+		local folder = workspace:FindFirstChild("Rongsok")
+		local items = folder and folder:GetChildren() or {}
+		if UI.rongsokStatusLbl then UI.rongsokStatusLbl.Text = "Status: " .. tostring(C.autoRongsok and rg.status or "MATI") end
+		if UI.rongsokStatsLbl then
+			UI.rongsokStatsLbl.Text = ("Karung : %d / %d (Auto Setor: %s)\nPungut : %d item | Setor: %dx\nMap    : %d rongsok terdeteksi"):format(
+				isi, kap, C.rongsokAutoSetor and "ON" or "OFF", rg.picked, rg.setors, #items
+			)
+		end
+		if pageId == "rongsok_info" and UI.rongsokRadarLbl then
+			local hrp = lp and lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+			local rl = { ("Karung: %d / %d | Total Pungut: %d | Total Setor: %dx"):format(isi, kap, rg.picked, rg.setors), "" }
+			for i = 1, math.min(12, #items) do
+				local it = items[i]
+				local pos = it:IsA("BasePart") and it.Position or (it:IsA("Model") and it:GetPivot().Position)
+				local d = (hrp and pos) and math.floor((pos - hrp.Position).Magnitude) or 0
+				table.insert(rl, ("• %s (%dm)"):format(it.Name, d))
+			end
+			if #items == 0 then table.insert(rl, "Belum ada sampah di workspace.Rongsok.") end
+			UI.rongsokRadarLbl.Text = table.concat(rl, "\n")
+		end
+	elseif pageId == "tas" or pageId == "tas_upg" then
+		local ts = ST.tas
+		local amp = lp and tonumber(lp:GetAttribute("Amplop")) or 0
+		local ampEnd = lp and tonumber(lp:GetAttribute("BuffAmplopSampai")) or 0
+		local ampLeft = math.max(0, ampEnd - workspace:GetServerTimeNow())
+		local tutup = lp and tonumber(lp:GetAttribute("Tutup")) or 0
+		if UI.tasStatusLbl then UI.tasStatusLbl.Text = "Status: " .. tostring(ts.status) end
+		if UI.tasStatsLbl then
+			UI.tasStatsLbl.Text = ("Amplop Tas : %d | Buff 2x Sisa: %s\nTutup Botol: %s | Dompet: %s\nAuto Sesi  : %d amplop, %d upgrade"):format(
+				amp, ampLeft > 0 and F.formatDurMMSS(ampLeft) or "Mati", F.formatScoreDot(tutup), F.formatRp(F.getWalletUang()), ts.amplopUsed, ts.upgBought
+			)
+		end
+		if pageId == "tas_upg" then
+			if UI.tasJimatRow then
+				for _, ch in ipairs(UI.tasJimatRow:GetChildren()) do if ch:IsA("TextButton") or ch:IsA("TextLabel") then ch:Destroy() end end
+				local rawJ = lp and lp:GetAttribute("Jimat")
+				local jMap = {}
+				if type(rawJ) == "string" and rawJ ~= "" then
+					local ok, dec = pcall(function() return S.HttpService:JSONDecode(rawJ) end)
+					if ok and type(dec) == "table" then jMap = dec end
+				end
+				local cnt = 0
+				for jid, qty in pairs(jMap) do
+					if (tonumber(qty) or 0) > 0 and cnt < 6 then
+						cnt += 1
+						local jb = New("TextButton", { LayoutOrder = cnt, Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = T.Text, Text = ("PAKAI JIMAT: %s (x%d)"):format(tostring(jid), tonumber(qty) or 0), Parent = UI.tasJimatRow }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+						bindClick(jb, function() task.spawn(function() F.useJimatNow(jid); if ST.alive then pcall(F.renderHubTab, "tas_upg", true) end end) end)
+					end
+				end
+				if cnt == 0 then
+					New("TextLabel", { Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextColor3 = T.Muted, Text = "Tidak ada stok Jimat di Tas saat ini.", Parent = UI.tasJimatRow })
+				end
+			end
+			if UI.tasUpgLbl then
+				local ud = getModuleCached(ts, "upgData", "UpgradeData")
+				local owned = {}
+				local rawU = lp and lp:GetAttribute("Upgrade")
+				if type(rawU) == "string" and rawU ~= "" then
+					local ok, dec = pcall(function() return S.HttpService:JSONDecode(rawU) end)
+					if ok and type(dec) == "table" then owned = dec end
+				end
+				local ul = { ("Upgrade Dimiliki | Tutup: %s | Uang: %s"):format(F.formatScoreDot(tutup), F.formatRp(F.getWalletUang())), "" }
+				if ud and type(ud.DAFTAR) == "table" then
+					for _, node in ipairs(ud.DAFTAR) do
+						local lvN = tonumber(owned[node.id]) or 0
+						local maks = tonumber(node.maks) or 1
+						table.insert(ul, ("• %-18s : %d/%d"):format(tostring(node.nama or node.id):sub(1, 18), lvN, maks))
+					end
+				else
+					table.insert(ul, "UpgradeData belum termuat.")
+				end
+				UI.tasUpgLbl.Text = table.concat(ul, "\n")
+			end
+		end
+	elseif pageId == "gelas" or pageId == "gelas_info" then
+		local gl = ST.gelas
+		local sim = gl.appState
+		local rek = lp and tonumber(lp:GetAttribute("GelasBolaRekor")) or 0
+		if UI.gelasStatusLbl then UI.gelasStatusLbl.Text = "Status: " .. tostring(C.autoGelasBola and gl.status or "MATI") end
+		if UI.gelasStatsLbl then
+			UI.gelasStatsLbl.Text = ("Skor   : %s | Rekor: %s\nBola   : %d di gelas | Drop Sesi: %d\nHook   : %s"):format(
+				F.formatScoreDot(tonumber(sim and sim.skor) or 0), F.formatScoreDot(rek),
+				(sim and type(sim.bola) == "table") and #sim.bola or 0, gl.drops, gl.appDropFn and "TERHUBUNG" or "Buka HP > Gelas Bola"
+			)
+		end
+		if pageId == "gelas_info" and UI.gelasInfoLbl then
+			local maxTier = 0
+			if sim and type(sim.bola) == "table" then
+				for _, b in ipairs(sim.bola) do if (tonumber(b.tier) or 0) > maxTier then maxTier = tonumber(b.tier) end end
+			end
+			UI.gelasInfoLbl.Text = ("Engine GelasBolaApp : %s\nSkor Live           : %s\nRekor Tertinggi     : %s\nBola di Gelas       : %d (Tier Tertinggi: %d)\nBola Berikutnya     : Tier %s\nTotal Drop Sesi     : %d\nStrategi AI         : Cari bola tier sama (merge instan) & hindari tumpukan tertinggi."):format(
+				gl.appDropFn and "TERHUBUNG (Native Suika Hook)" or "Standby (Buka HP > Gelas Bola)",
+				F.formatScoreDot(tonumber(sim and sim.skor) or 0), F.formatScoreDot(rek),
+				(sim and type(sim.bola) == "table") and #sim.bola or 0, maxTier,
+				tostring(sim and sim.berikut or "-"), gl.drops
+			)
+		end
+	elseif pageId == "rebirth" or pageId == "rebirth_buff" then
+		local info = F.getRebirthAndBuffInfo()
+		local pct = info.harga > 0 and math.min(100, info.uang / info.harga * 100) or 100
+		if UI.rebirthMainLbl then
+			UI.rebirthMainLbl.Text = ("Level Rebirth     : %d %s\nMultiplier Sekarang: x%.2f -> Berikutnya: x%.2f\nHarga Rebirth     : %s\nUang Dompet       : %s (%.1f%%)\nRebirth Gratis    : %d tiket\nTutup Botol       : %s\nStatus            : %s"):format(
+				info.rb, info.isMax and "(MAKSIMAL)" or "", info.multNow, info.multNext,
+				info.isMax and "MAX" or F.formatRp(info.harga), F.formatRp(info.uang), pct,
+				info.rbFree, F.formatScoreDot(info.tutup),
+				(not info.isMax and (info.uang >= info.harga or info.rbFree > 0)) and "SIAP REBIRTH!" or "Kumpulkan uang dulu"
+			)
+		end
+		if UI.rebirthBuffLbl then
+			local aktif = info.buffLeft > 0
+			UI.rebirthBuffLbl.Text = ("Status Buff Segar Rumah : %s\nMultiplier Bonus        : x%.2f\nSisa Waktu              : %s\n\nTips: Kunjungi Rumah & gunakan Kasur/Mandi/Makan untuk memperpanjang Buff Segar agar pendapatan Ngamen/Badut/Semir meningkat!"):format(
+				aktif and "AKTIF!" or "TIDAK AKTIF (Perlu istirahat di Rumah)",
+				info.buffMult, aktif and F.formatDurMMSS(info.buffLeft) or "00:00"
+			)
+		end
+	end
+end
+
 function F.buildUI()
 	UI.blur = New("BlurEffect", { Name = "FlopAI_GlassBlur", Size = C.glassBlur, Enabled = true, Parent = S.Lighting })
 	UI.gui  = New("ScreenGui", { Name = "FlopAI_GlassTerminal", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 100, Parent = F.getGuiParent() })
@@ -5206,20 +7137,16 @@ function F.buildUI()
 	}, { New("UICorner", { CornerRadius = UDim.new(1, 0) }), New("UIStroke", { Thickness = 1.4, Color = T.Lime, Transparency = 0.25 }) })
 	UI.dockLabel = New("TextLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = T.Lime, Text = "FLOP BOT • 60s", Parent = UI.dockBtn })
 
-	local BASE_W, BASE_H = 755, 490
+	local BASE_W, BASE_H = 780, 512
 	UI.mainWin = New("Frame", {
 		Name = "GlassWindow", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(BASE_W, BASE_H), BackgroundColor3 = T.BgDeep, BackgroundTransparency = C.glassAlpha,
+		Size = UDim2.fromOffset(BASE_W, BASE_H), BackgroundColor3 = T.BgDeep, BackgroundTransparency = (C.uiTheme == "light") and 0.04 or C.glassAlpha,
 		BorderSizePixel = 0, ClipsDescendants = true, Parent = UI.gui,
-	}, { New("UICorner", { CornerRadius = UDim.new(0, 18) }) })
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 16) }) })
 
 	UI.mainScale = New("UIScale", { Scale = 1, Parent = UI.mainWin })
-	local mStroke = New("UIStroke", { Thickness = 1.5, Color = T.Stroke, Transparency = 0.52, Parent = UI.mainWin })
+	local mStroke = New("UIStroke", { Thickness = 1.5, Color = T.Stroke, Transparency = 0.48, Parent = UI.mainWin })
 	New("UIGradient", { Rotation = 45, Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, T.Cyan), ColorSequenceKeypoint.new(0.5, T.Lime), ColorSequenceKeypoint.new(1, T.Purple) }), Parent = mStroke })
-	New("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.94, BorderSizePixel = 0, ZIndex = 0, Parent = UI.mainWin }, {
-		New("UICorner", { CornerRadius = UDim.new(0, 18) }),
-		New("UIGradient", { Rotation = 125, Color = ColorSequence.new(T.Cyan, Color3.fromRGB(150, 90, 255)), Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.72), NumberSequenceKeypoint.new(0.5, 0.95), NumberSequenceKeypoint.new(1, 0.80) }) }),
-	})
 
 	local function rescale()
 		local cam = workspace.CurrentCamera
@@ -5231,21 +7158,25 @@ function F.buildUI()
 		ST.conns[#ST.conns + 1] = workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(rescale)
 	end
 
-	-- Header
-	local header = New("Frame", { Size = UDim2.new(1, 0, 0, 42), BackgroundColor3 = T.Glass, BackgroundTransparency = 0.25, BorderSizePixel = 0, Parent = UI.mainWin })
-	New("TextLabel", { Position = UDim2.fromOffset(16, 4), Size = UDim2.fromOffset(220, 18), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "FLOP SMART AUTO-TRADE", Parent = header })
-	UI.paperBadge = New("TextLabel", { Position = UDim2.fromOffset(224, 5), Size = UDim2.fromOffset(96, 16), BackgroundColor3 = T.Amber, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = "MODE LATIHAN", Visible = C.paperTrade, Parent = header }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
-	UI.subTitleLbl = New("TextLabel", { Position = UDim2.fromOffset(16, 22), Size = UDim2.fromOffset(420, 14), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Harga baru 60d • Bot: MATI", Parent = header })
-	local tickBg = New("Frame", { Position = UDim2.new(0, 0, 1, -3), Size = UDim2.new(1, 0, 0, 3), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, ZIndex = 5, Parent = header })
+	-- Header Website-Style + 1-Klik Theme Toggle (DARK / LIGHT Blue-Cyan)
+	local header = New("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = T.Glass, BackgroundTransparency = 0.14, BorderSizePixel = 0, Parent = UI.mainWin })
+	New("TextLabel", { Position = UDim2.fromOffset(14, 3), Size = UDim2.fromOffset(210, 18), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "AXAHUB v7.0 TERMINAL", Parent = header })
+	UI.paperBadge = New("TextLabel", { Position = UDim2.fromOffset(222, 4), Size = UDim2.fromOffset(92, 16), BackgroundColor3 = T.Amber, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = "MODE LATIHAN", Visible = C.paperTrade, Parent = header }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+	UI.subTitleLbl = New("TextLabel", { Position = UDim2.fromOffset(14, 21), Size = UDim2.fromOffset(390, 14), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Harga baru 60d • Bot: MATI", Parent = header })
+	local tickBg = New("Frame", { Position = UDim2.new(0, 0, 1, -2), Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, ZIndex = 5, Parent = header })
 	UI.tickBarFill = New("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = T.Lime, BorderSizePixel = 0, ZIndex = 6, Parent = tickBg })
 
 	local function mkHBtn(rOff, w, txt, bg, tc)
-		return New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -rOff, 0.5, 0), Size = UDim2.fromOffset(w, 24), BackgroundColor3 = bg, BackgroundTransparency = 0.15, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = tc or T.Text, Text = txt, ZIndex = 8, Active = true, Parent = header }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+		return New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -rOff, 0.5, 0), Size = UDim2.fromOffset(w, 24), BackgroundColor3 = bg, BackgroundTransparency = 0.10, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = tc or T.Text, Text = txt, ZIndex = 8, Active = true, Parent = header }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
 	end
-	UI.btnClose   = mkHBtn(12, 26, "X", T.Red, Color3.new(1, 1, 1))
-	UI.btnHide    = mkHBtn(44, 26, "-", T.CardSoft, T.Text)
-	UI.btnMask    = mkHBtn(76, 66, "TUTUP Rp", T.CardSoft, T.Cyan)
-	UI.btnRefresh = mkHBtn(148, 68, "REFRESH", T.CardSoft, T.Lime)
+	UI.btnClose       = mkHBtn(10, 26, "X", T.Red, Color3.new(1, 1, 1))
+	UI.btnHide        = mkHBtn(40, 26, "-", T.CardSoft, T.Text)
+	UI.btnMask        = mkHBtn(70, 62, "TUTUP Rp", T.CardSoft, T.Cyan)
+	UI.btnRefresh     = mkHBtn(136, 62, "REFRESH", T.CardSoft, T.Lime)
+	UI.btnThemeToggle = mkHBtn(202, 54, (C.uiTheme == "light") and "DARK" or "LIGHT", T.CardSoft, T.Lime)
+	bindClick(UI.btnThemeToggle, function()
+		F.applyTheme((C.uiTheme == "light") and "dark" or "light")
+	end)
 
 	local drag, dStart, sPos
 	ST.conns[#ST.conns + 1] = header.InputBegan:Connect(function(inp)
@@ -5263,15 +7194,38 @@ function F.buildUI()
 		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then drag = false end
 	end)
 
-	-- 5 Kartu Ringkas HP > FLOP
-	local kpiStrip = New("Frame", { Position = UDim2.fromOffset(12, 48), Size = UDim2.new(1, -24, 0, 56), BackgroundTransparency = 1, Parent = UI.mainWin })
-	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder, Parent = kpiStrip })
+	-- LEVEL 1: Website Main Navbar (12 Tab Horizontal Scrollable — lega & ramah iPad Touch!)
+	local mainNav = New("ScrollingFrame", {
+		Position = UDim2.fromOffset(12, 44), Size = UDim2.new(1, -24, 0, 28),
+		BackgroundColor3 = T.Glass, BackgroundTransparency = 0.25, BorderSizePixel = 0,
+		ScrollingDirection = Enum.ScrollingDirection.X, ScrollBarThickness = 2, ScrollBarImageColor3 = T.Lime,
+		AutomaticCanvasSize = Enum.AutomaticSize.X, CanvasSize = UDim2.new(), Parent = UI.mainWin,
+	}, {
+		New("UICorner", { CornerRadius = UDim.new(0, 9) }),
+		New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.72 }),
+		New("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4), PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 3) }),
+		New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }),
+	})
+
+	-- LEVEL 2: Sub-Tab Bar (dinamis mengikuti tab utama aktif)
+	UI.subNavRow = New("Frame", {
+		Position = UDim2.fromOffset(12, 76), Size = UDim2.new(1, -24, 0, 24),
+		BackgroundColor3 = T.Glass, BackgroundTransparency = 0.35, BorderSizePixel = 0, Parent = UI.mainWin,
+	}, {
+		New("UICorner", { CornerRadius = UDim.new(0, 8) }),
+		New("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4), PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 2) }),
+		New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }),
+	})
+
+	-- 5 Kartu Ringkas HP > FLOP (tampil otomatis hanya di dalam tab FLOP agar tab lain mendapat ruang penuh!)
+	UI.kpiStrip = New("Frame", { Position = UDim2.fromOffset(12, 106), Size = UDim2.new(1, -24, 0, 54), BackgroundTransparency = 1, Parent = UI.mainWin })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder, Parent = UI.kpiStrip })
 	local function mkKpi(order, title, acc)
-		local card = makeGlassCard(kpiStrip, { LayoutOrder = order, Size = UDim2.new(0.2, -6, 1, 0) })
+		local card = makeGlassCard(UI.kpiStrip, { LayoutOrder = order, Size = UDim2.new(0.2, -6, 1, 0) })
 		New("Frame", { Size = UDim2.new(0, 3, 1, -14), Position = UDim2.fromOffset(6, 7), BackgroundColor3 = acc, BorderSizePixel = 0, Parent = card }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
-		New("TextLabel", { Position = UDim2.fromOffset(14, 5), Size = UDim2.new(1, -18, 0, 12), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = title, Parent = card })
-		local vL = New("TextLabel", { Position = UDim2.fromOffset(14, 18), Size = UDim2.new(1, -18, 0, 20), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 14, TextScaled = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "Rp0", Parent = card }, { New("UITextSizeConstraint", { MaxTextSize = 15 }) })
-		local sL = New("TextLabel", { Position = UDim2.fromOffset(14, 38), Size = UDim2.new(1, -18, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "-", TextTruncate = Enum.TextTruncate.AtEnd, Parent = card })
+		New("TextLabel", { Position = UDim2.fromOffset(14, 4), Size = UDim2.new(1, -18, 0, 12), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = title, Parent = card })
+		local vL = New("TextLabel", { Position = UDim2.fromOffset(14, 17), Size = UDim2.new(1, -18, 0, 19), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 14, TextScaled = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "Rp0", Parent = card }, { New("UITextSizeConstraint", { MaxTextSize = 15 }) })
+		local sL = New("TextLabel", { Position = UDim2.fromOffset(14, 37), Size = UDim2.new(1, -18, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "-", TextTruncate = Enum.TextTruncate.AtEnd, Parent = card })
 		return vL, sL
 	end
 	UI.kpiTotalVal, UI.kpiTotalSub = mkKpi(1, "TOTAL NILAI ASET", T.Lime)
@@ -5280,35 +7234,37 @@ function F.buildUI()
 	UI.kpiPnl12Val, UI.kpiPnl12Sub = mkKpi(4, "UNTUNG/RUGI 12J",  T.Green)
 	UI.kpiNetVal,   UI.kpiNetSub   = mkKpi(5, "UNTUNG BERSIH",    T.Amber)
 
-	-- 5 Tab Sederhana (Pasar & Analisa | Auto-Trade | Auto Ngamen | Dompet & Riwayat | Pengaturan)
-	local navRow = New("Frame", { Position = UDim2.fromOffset(12, 110), Size = UDim2.new(1, -24, 0, 28), BackgroundTransparency = 1, Parent = UI.mainWin })
-	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = navRow })
-	local pHost = New("Frame", { Position = UDim2.fromOffset(12, 144), Size = UDim2.new(1, -24, 1, -156), BackgroundTransparency = 1, Parent = UI.mainWin })
+	UI.pHost = New("Frame", { Position = UDim2.fromOffset(12, 166), Size = UDim2.new(1, -24, 1, -174), BackgroundTransparency = 1, Parent = UI.mainWin })
 
-	for idx, def in ipairs({
-		{ id = "market", label = "Pasar & Analisa" },
-		{ id = "auto",   label = "Auto-Trade" },
-		{ id = "ngamen", label = "Auto Ngamen" },
-		{ id = "dompet", label = "Dompet & Riwayat" },
-		{ id = "config", label = "Pengaturan" },
-	}) do
-		local b = New("TextButton", { LayoutOrder = idx, Size = UDim2.new(0.20, -4, 1, 0), BackgroundColor3 = T.Card, BackgroundTransparency = 0.30, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Text, Text = def.label, ZIndex = 5, Parent = navRow }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.78 }) })
-		local pg = New("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, Parent = pHost })
-		bindClick(b, function() F.switchPage(def.id) end)
-		UI.navBtns[def.id] = b
-		UI.pages[def.id] = pg
+	-- Bangun semua tombol Main Navbar & semua kontainer Sub-Page secara deklaratif dari NAV_SPEC
+	for idx, tab in ipairs(NAV_SPEC) do
+		local b = New("TextButton", {
+			LayoutOrder = idx, Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X,
+			BackgroundColor3 = T.Card, BackgroundTransparency = 0.28, BorderSizePixel = 0,
+			Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Text, Text = tab.label, ZIndex = 6, Parent = mainNav,
+		}, {
+			New("UICorner", { CornerRadius = UDim.new(0, 7) }),
+			New("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }),
+		})
+		bindClick(b, function() F.switchPage(tab.subs[1].id) end)
+		UI.mainNavBtns[tab.id] = b
+		for _, sub in ipairs(tab.subs) do
+			local pg = New("Frame", { Name = "Page_" .. sub.id, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, Parent = UI.pHost })
+			UI.pages[sub.id] = pg
+		end
 	end
 
 	-- Isolasi tiap sub-builder dalam pcall agar 1 error kecil TIDAK PERNAH mematikan Heartbeat / Init / Tab lain!
 	for _, step in ipairs({
-		{ "MarketPage", function() F.buildMarketPage(UI.pages.market) end },
-		{ "AutoPage",   function() F.buildAutoPage(UI.pages.auto) end },
-		{ "NgamenPage", function() F.buildNgamenPage(UI.pages.ngamen) end },
-		{ "DompetPage", function() F.buildWalletHistoryPage(UI.pages.dompet) end },
-		{ "ConfigPage", function() F.buildConfigPage(UI.pages.config) end },
-		{ "BindAct",    F.bindActions },
-		{ "SyncCtrl",   F.syncControls },
-		{ "SwitchInit", function() F.switchPage("auto") end },
+		{ "MarketPage",  function() F.buildMarketPage(UI.pages.market) end },
+		{ "AutoPage",    function() F.buildAutoPage(UI.pages.auto) end },
+		{ "NgamenPage",  function() F.buildNgamenPage(UI.pages.ngamen, UI.pages.ngamen_list) end },
+		{ "DompetPage",  function() F.buildWalletHistoryPage(UI.pages.dompet) end },
+		{ "ConfigPage",  function() F.buildConfigPage(UI.pages.config) end },
+		{ "HubPages",    function() if F.buildAllHubPages then F.buildAllHubPages() end end },
+		{ "BindAct",     F.bindActions },
+		{ "SyncCtrl",    F.syncControls },
+		{ "SwitchInit",  function() F.switchPage("auto") end },
 	}) do
 		local okS, errS = pcall(step[2])
 		if not okS then
@@ -5703,7 +7659,7 @@ function F.renderMarketTab(acc)
 			local isSel = (a.id == ST.selectedAsset)
 			local owned = (acc and acc.aset and tonumber(acc.aset[a.id])) or 0
 			p.row.LayoutOrder = idx
-			p.row.BackgroundColor3 = isSel and Color3.fromRGB(40, 56, 98) or T.CardSoft
+			p.row.BackgroundColor3 = isSel and (C.uiTheme == "light" and Color3.fromRGB(186, 226, 250) or Color3.fromRGB(38, 68, 112)) or T.CardSoft
 			p.row.BackgroundTransparency = isSel and 0.12 or 0.45
 			p.stroke.Color = isSel and T.Lime or (owned > 0 and T.Cyan or T.Stroke)
 			p.stroke.Transparency = isSel and 0.2 or (owned > 0 and 0.55 or 0.82)
@@ -5813,7 +7769,7 @@ function F.refreshAllUI(forceAll)
 	else
 		ST.dirtyTabs.auto = true
 	end
-	if forceAll or ST.activePage == "ngamen" then
+	if forceAll or ST.activePage == "ngamen" or ST.activePage == "ngamen_list" then
 		local okN, errN = pcall(F.renderNgamenTab, true)
 		if not okN then F.pushLog("Ngamen UI err: " .. tostring(errN)) end
 	else
@@ -5825,6 +7781,9 @@ function F.refreshAllUI(forceAll)
 		ST.dirtyTabs.dompet = false
 	else
 		ST.dirtyTabs.dompet = true
+	end
+	if F.renderHubTab and ST.activePage ~= "market" and ST.activePage ~= "auto" and ST.activePage ~= "dompet" and ST.activePage ~= "ngamen" and ST.activePage ~= "ngamen_list" and ST.activePage ~= "config" and ST.activePage ~= "config_theme" then
+		pcall(F.renderHubTab, ST.activePage, forceAll == true)
 	end
 end
 
@@ -5935,6 +7894,8 @@ end
 function F.cleanup()
 	ST.alive = false
 	pcall(F.releaseNgamenPointer)
+	pcall(F.releaseBadut)
+	ST.semir.tahanStart = 0
 	_G.__FlopAIBooted = nil
 	for _, c in ipairs(ST.conns) do pcall(function() c:Disconnect() end) end
 	ST.conns = {}
@@ -6203,23 +8164,39 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] Pure FLOP Physics + Auto Ngamen v6.4 (Playlist + Papan Skor + Custom % + Anti-Hide UI) loaded!")
-F.pushLog("Terminal v6.4 aktif — Fisika FLOP + Auto Ngamen Playlist, Papan Skor & Custom Akurasi siap...")
-F.notify("FLOP Smart AI v6.4", "Aktif! Auto Ngamen Playlist, Papan Skor, Custom % & Anti-Hide UI siap.", 4)
+print("[FlopAI] AXAHUB v7.0 Terminal (12 Tab Web Navbar + Tema Dark/Light Blue-Cyan + Font + 9 Auto Engine) loaded!")
+F.pushLog("AXAHUB v7.0 aktif — 12 Tab Web Navbar, Tema Dark/Light Blue-Cyan, 6 Font & 9 Engine siap!")
+F.notify("AXAHUB v7.0 Terminal", "Aktif! 12 Tab Web Navbar + Tema Dark/Light Blue-Cyan + 6 Font + Semua Auto siap.", 4)
 
--- Timer 60d berbasis RunService.Heartbeat (anti-beku, 0 Tween, 0.5d throttle, otomatis putus saat close)
+-- Timer 60d + Dispatcher 9 Engine berbasis RunService.Heartbeat (anti-beku, 0 Tween, otomatis putus saat close)
 do
 	local lastBeat = 0
 	local lastSyncTick = os.clock()
 	local prevSisa = 60
 	ST.conns[#ST.conns + 1] = S.RunService.Heartbeat:Connect(function()
 		if not ST.alive then return end
-		-- Auto Ngamen Osu berjalan presisi tiap frame (~16ms) HANYA saat C.autoNgamen aktif
+		-- Engine presisi tinggi (per frame HANYA saat masing-masing switch AKTIF)
 		if C.autoNgamen then pcall(F.stepAutoNgamen) end
+		if C.autoBadut then pcall(F.stepAutoBadut) end
+		if C.autoSemir then pcall(F.stepAutoSemir) end
 		local now = os.clock()
 		if (now - lastBeat) < 0.5 then return end
 		lastBeat = now
 		local okT, errT = pcall(function()
+			-- Engine periodik ringan (tiap 0.5d hanya ketika switch aktif)
+			if C.autoAmplop then pcall(F.stepAutoAmplop) end
+			if C.autoRongsok then pcall(F.stepAutoRongsok, now) end
+			if C.autoGelasBola then pcall(F.stepAutoGelasBola, now) end
+			if C.autoKlaimKarier then pcall(F.stepAutoKarier, now) end
+			if C.autoKlaimMisi then pcall(F.stepAutoMisi, now) end
+			if C.autoBuffAmplop or C.autoUpgrade then pcall(F.stepAutoTasUpgrade, now) end
+			if ST.panelVisible and F.renderHubTab then
+				local pg = ST.activePage
+				if pg ~= "market" and pg ~= "auto" and pg ~= "dompet" and pg ~= "ngamen" and pg ~= "ngamen_list" and pg ~= "config" and pg ~= "config_theme" then
+					pcall(F.renderHubTab, pg, false)
+				end
+			end
+
 			local sisa = F.getSisaDetik()
 			local ratio = math.clamp((60 - sisa) / 60, 0.02, 1)
 			if UI.tickBarFill and UI.tickBarFill.Parent then
