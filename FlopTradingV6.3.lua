@@ -1,9 +1,10 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v6.2 — PURE FLOP PHYSICS + HYBRID REAL-TAP AUTO NGAMEN)
+--  FlopTradingAI_Standalone.lua (v6.3 — PURE FLOP PHYSICS + 100% SYNCED AUTO NGAMEN)
 --  Glassmorphism FLOP Trading Terminal (5 Tab: Pasar, Auto-Trade, Auto Ngamen, Dompet, Pengaturan)
---  + Hybrid Real-Tap Auto Ngamen v6.2: Tap fisik presisi (VirtualInputManager + GuiInset) ke
---    lingkaran Not/Slider/Spinner NgamenOsuUI + Auto-Tap tombol NgamenGui.Wadah (GenjrengN/NgamenN/NgamenBesarN)
---    + Hybrid safety-net ketukOsu agar akurasi & skor penuh tanpa double-fire!
+--  + 100% Synced Auto Ngamen v6.3 (Audit Resmi NgamenOsuUI + NgamenOsuData + NgamenUI + PengamenData):
+--    Mode Perfect (SS) mengaktifkan engine auto-play native NgamenOsuUI (Tap + Slider bitstring + Spinner)
+--    + Mode Natural Pro memakai fungsi ketuk() & touch-tracker native + Classic NgamenGui beat-sync presisi
+--    (workspace:GetServerTimeNow() % jedaSasaran) + Auto Mulai / Auto Replay lagu otomatis!
 --  + Pure FLOP Physics Audit & Edge Sizing v6.0: Tombol "Analisa Fisika FLOP" instan (0ms,
 --    non-AI) sejajar Tanya AI 9Router + Alokasi % terukur dari Skor Fisika FLOP (0..100)
 --    + Fee Pulang-Pergi 0.6% (0.3% beli + 0.3% jual) + Anti-Churn Pasca-Jual + Cap Ekuitas Ketat
@@ -112,11 +113,11 @@ local C = {
 	autoTopUp         = false,         -- Auto-TopUp dari dompet (ON/OFF)
 	autoTopUpAmountRp = 500000000000,  -- 500M (bisa diubah sesuai dompet)
 
-	-- Auto Ngamen (Osu Rhythm + NgamenGui)
-	autoNgamen        = false,         -- Ketuk otomatis not Osu Ngamen (ON/OFF)
-	ngamenMode        = "perfect",     -- "perfect" (100% PAS) | "natural" (92% PAS / 8% OKE)
-	ngamenSlider      = true,          -- Auto-drag slider & spin spinner agar combo & skor penuh
-	autoNgamenGuiTap  = true,          -- Auto-tap tombol NgamenGui.Wadah (GenjrengN / NgamenBesarN / NgamenN) saat muncul!
+	-- Auto Ngamen (Osu Rhythm v6.3 Native Sync + Classic NgamenGui Beat-Sync)
+	autoNgamen        = false,         -- Aktifkan Auto Ngamen (Osu Tap/Slider/Spinner + Classic Genjreng)
+	ngamenMode        = "perfect",     -- "perfect" (Native SS 100% PAS) | "natural" (92% PAS / 8% OKE)
+	ngamenSlider      = true,          -- Auto-track Slider (bitstring penuh) & Spinner (putaran bonus)
+	autoNgamenGuiTap  = true,          -- Auto-Mulai ngamen, Auto-Replay lagu Osu, & Classic Genjreng beat-sync
 
 	-- Visual
 	glassBlur         = 8,
@@ -262,12 +263,20 @@ local ST = {
 	physicsReportById = {},
 	analysisViewMode = "physics", -- "physics" (default instan) atau "ai" (setelah klik Tanya AI)
 	ngamen           = {
-		remote = nil, session = nil, songKey = "", sent = {}, tapped = {}, offsets = {},
-		scanIdx = 1, lastGcScan = 0, lastJam = -1, lastJamClock = 0,
-		hitsPas = 0, hitsOke = 0, realTapHits = 0, guiTapHits = 0, totalHits = 0,
-		heldIdx = nil, heldX = 0, heldY = 0, spinAng = 0, lastGuiTap = 0,
+		remote = nil, osuData = nil, pengamenData = nil,
+		renderFn = nil, autoUpIdx = nil, stUpIdx = nil, modeUpIdx = nil,
+		ketukFn = nil, touchTbl = nil, bidang = nil, osuGui = nil,
+		classicGenjrengFn = nil, classicBtnRef = nil,
+		nativeAutoOn = false, nativeAutoSupported = false,
+		fakeTouch = nil, fakeTouchActive = false, spinAng = 0,
+		session = nil, osuMode = nil, songKey = "", lastSongId = nil,
+		sent = {}, tapped = {}, offsets = {}, scanIdx = 1,
+		lastBindScan = 0, lastGcScan = 0, lastJam = -1, lastJamClock = 0,
+		lastClassicBeat = -1, lastClassicAlat = "", lastAutoAction = 0, hasilEnteredAt = 0,
+		hitsPas = 0, hitsOke = 0, classicHits = 0, totalHits = 0,
+		engineLabel = "Menunggu koneksi...",
 		status = "MATI (aktifkan switch di kiri)",
-		logs = {}, lastUiRefresh = 0, gcSupported = nil,
+		logs = {}, lastUiRefresh = 0,
 	},
 	entryTickById    = {},
 	entryRegimeById  = {},
@@ -1216,7 +1225,7 @@ function F.pushWebSnapshot()
 		bot = {
 			autoTrade = C.autoTrade, paperTrade = C.paperTrade, noSellAtLoss = C.noSellAtLoss,
 			stylePreset = C.stylePreset, sisaDetik = F.getSisaDetik(), currentJam = ST.currentJam,
-			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v6.2",
+			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v6.3",
 		},
 		holdings = holdings, market = market, history = history, news = news, sultanBoard = sultan,
 		hermes = {
@@ -3409,7 +3418,12 @@ function F.handleNewsShock(top)
 	end
 end
 
-------------------- AUTO NGAMEN OSU ENGINE (LIVE GC SYNC + ketukOsu) -------------------
+------------------- AUTO NGAMEN v6.3 (100% NATIVE OSU SYNC + CLASSIC BEAT-SYNC) -------------------
+local CLASSIC_NGAMEN_JEDA = {
+	Kecrekan = 0.80, Galon = 0.84, Ukulele = 0.88,
+	Gitar = 1.00, Listrik = 0.92, DJ = 0.94,
+}
+
 function F.pushNgamenLog(msg)
 	local ng = ST.ngamen
 	local line = ("[%s] %s"):format(os.date("%H:%M:%S"), tostring(msg))
@@ -3429,97 +3443,344 @@ function F.getNgamenRemote()
 	return rem
 end
 
--- Hitung koordinat layar presisi (x, y) untuk VirtualInputManager (otomatis koreksi GuiInset!)
-function F.getGuiCenterXY(guiObj)
-	if not guiObj or not guiObj.Parent then return nil, nil end
-	local ok, pos, sz, ig = pcall(function()
-		local sg = guiObj:FindFirstAncestorOfClass("ScreenGui")
-		return guiObj.AbsolutePosition, guiObj.AbsoluteSize, (sg and sg.IgnoreGuiInset) == true
-	end)
-	if not ok or not pos or not sz or sz.X <= 1 or sz.Y <= 1 then return nil, nil end
-	local inset = Vector2.zero
-	if not ig and S.GuiService then
-		local okI, topLeft = pcall(function() return S.GuiService:GetGuiInset() end)
-		if okI and typeof(topLeft) == "Vector2" then inset = topLeft end
-	end
-	return math.floor(pos.X + sz.X * 0.5 + inset.X + 0.5), math.floor(pos.Y + sz.Y * 0.5 + inset.Y + 0.5)
-end
-
--- Lepaskan tahanan pointer virtual dengan aman agar tidak pernah nyangkut di layar!
-function F.releaseNgamenPointer()
+function F.getNgamenOsuData()
 	local ng = ST.ngamen
-	if ng.heldIdx ~= nil then
-		local vim = S.VirtualInputManager
-		if vim then
-			pcall(function() vim:SendMouseButtonEvent(ng.heldX, ng.heldY, 0, false, game, 1) end)
-		end
-		ng.heldIdx = nil
+	if ng.osuData then return ng.osuData end
+	local mod = S.ReplicatedStorage:FindFirstChild("NgamenOsuData")
+	if mod and mod:IsA("ModuleScript") then
+		local ok, data = pcall(require, mod)
+		if ok and type(data) == "table" then ng.osuData = data end
 	end
+	return ng.osuData
 end
 
--- Tap tombol GuiObject/ImageButton (firesignal Activated/MouseButton1 + fallback VirtualInputManager)
-function F.tapGuiButton(btn, alsoVim)
-	if not btn or not btn.Parent then return false end
-	local fired = false
-	local fs = (type(firesignal) == "function") and firesignal or nil
-	local gc = (type(getconnections) == "function") and getconnections or nil
-	if fs then
-		if pcall(fs, btn.Activated) then fired = true end
-		if pcall(fs, btn.MouseButton1Down) then fired = true end
-		pcall(fs, btn.MouseButton1Up)
-		if pcall(fs, btn.MouseButton1Click) then fired = true end
-	elseif gc then
-		for _, sigName in ipairs({ "Activated", "MouseButton1Click", "MouseButton1Down" }) do
-			local okS, sig = pcall(function() return btn[sigName] end)
-			if okS and sig then
-				local okC, conns = pcall(gc, sig)
-				if okC and type(conns) == "table" then
-					for _, cn in ipairs(conns) do
-						pcall(function()
-							if type(cn.Fire) == "function" then cn:Fire(); fired = true
-							elseif type(cn.Function) == "function" then cn.Function(); fired = true
-							end
-						end)
+function F.getPengamenData()
+	local ng = ST.ngamen
+	if ng.pengamenData then return ng.pengamenData end
+	local mod = S.ReplicatedStorage:FindFirstChild("PengamenData")
+	if mod and mod:IsA("ModuleScript") then
+		local ok, data = pcall(require, mod)
+		if ok and type(data) == "table" then ng.pengamenData = data end
+	end
+	return ng.pengamenData
+end
+
+-- Baca jam lagu Osu persis rumus resmi NgamenOsuUI (dump_NgamenOsuUI.lua:3937)
+local function getOsuJam(st)
+	if not st then return 0 end
+	local raw = st.jam and (st.jam + (os.clock() - (tonumber(st.jamOs) or os.clock())))
+		or (workspace:GetServerTimeNow() - (tonumber(st.mulai) or 0))
+	return raw - (tonumber(st.geser) or 0)
+end
+
+-- Hitung posisi layar (Vector2) persis rumus NgamenOsuUI (dump_NgamenOsuUI.lua:1060-1075, 2915)
+local function getOsuNotePos(bidang, note)
+	if not bidang or not bidang.Parent or not note then return nil end
+	local ok, pos, sz = pcall(function() return bidang.AbsolutePosition, bidang.AbsoluteSize end)
+	if not ok or not pos or not sz or sz.X < 10 or sz.Y < 10 then return nil end
+	local w, h = sz.X, sz.Y
+	local d = math.floor(math.clamp(h * 0.19, 64, 128))
+	return pos + Vector2.new(d / 2 + (tonumber(note.x) or 0.5) * (w - d), d / 2 + (tonumber(note.y) or 0.5) * (h - d))
+end
+
+-- Aktif/matikan flag auto-play native NgamenOsuUI (v_u_1068 di RenderStepped)
+function F.setNativeOsuAuto(enable)
+	local ng = ST.ngamen
+	local setUp = (type(debug) == "table" and type(debug.setupvalue) == "function" and debug.setupvalue)
+		or (type(setupvalue) == "function" and setupvalue)
+	if not setUp or not ng.renderFn or not ng.autoUpIdx then
+		ng.nativeAutoOn = false
+		return false
+	end
+	local want = enable == true
+	if ng.nativeAutoOn == want then return true end
+	local ok = pcall(setUp, ng.renderFn, ng.autoUpIdx, want)
+	if ok then
+		ng.nativeAutoOn = want
+		return true
+	end
+	ng.nativeAutoOn = false
+	return false
+end
+
+-- Bersihkan virtual touch dari tabel v_u_881 (posTahan) milik NgamenOsuUI
+function F.clearNgamenFakeTouch()
+	local ng = ST.ngamen
+	if ng.touchTbl and ng.fakeTouch then
+		pcall(function() ng.touchTbl[ng.fakeTouch] = nil end)
+	end
+	ng.fakeTouchActive = false
+end
+
+-- Lepaskan semua hook/tahanan auto ngamen dengan aman saat dimatikan atau cleanup
+function F.releaseNgamenPointer()
+	F.setNativeOsuAuto(false)
+	F.clearNgamenFakeTouch()
+end
+
+-- Ikat ke callback RenderStepped asli NgamenOsuUI (sekali scan, O(1) akses tiap frame)
+function F.bindOsuEngine(force)
+	local ng = ST.ngamen
+	local now = os.clock()
+	if not force and ng.renderFn and ng.osuGui and ng.osuGui.Parent then return true end
+	if not force and (now - ng.lastBindScan) < 1.2 then return ng.renderFn ~= nil end
+	ng.lastBindScan = now
+
+	local getupFn = (type(debug) == "table" and type(debug.getupvalues) == "function" and debug.getupvalues)
+		or (type(getupvalues) == "function" and getupvalues)
+	if not getupFn then return false end
+	local getinfoFn = (type(debug) == "table" and type(debug.getinfo) == "function" and debug.getinfo) or nil
+	local iscFn = (type(iscclosure) == "function") and iscclosure or nil
+
+	local function inspectCandidate(fn)
+		if type(fn) ~= "function" then return false end
+		if iscFn then
+			local okC, isC = pcall(iscFn, fn)
+			if okC and isC then return false end
+		end
+		local okU, ups = pcall(getupFn, fn)
+		if not okU or type(ups) ~= "table" then return false end
+
+		local osuGui, bidang, bidangIdx, osuData = nil, nil, nil, nil
+		local maxIdx = 0
+		for k, v in pairs(ups) do
+			if type(k) == "number" and k > maxIdx then maxIdx = k end
+			if typeof(v) == "Instance" then
+				local okN, cls, nm = pcall(function() return v.ClassName, v.Name end)
+				if okN then
+					if cls == "ScreenGui" and nm == "NgamenOsuGui" then osuGui = v
+					elseif cls == "Frame" and nm == "Bidang" then bidang = v; bidangIdx = k end
+				end
+			elseif type(v) == "table" and type(rawget(v, "bagianSlider")) == "function" and type(rawget(v, "LAGU")) == "table" then
+				osuData = v
+			end
+		end
+		if not osuGui or not bidang then return false end
+
+		-- Cari index boolean v_u_1068 (APIT 2 function: segarSpinner & kepalaSlider; BUKAN v_u_19 IsStudio yg diapit Sound & Player!)
+		local autoIdx, ketukFn, posTahanFn = nil, nil, nil
+		for i = 2, maxIdx - 1 do
+			if type(ups[i]) == "boolean" and type(ups[i - 1]) == "function" and type(ups[i + 1]) == "function" then
+				autoIdx = i
+				if type(ups[i - 2]) == "function" then posTahanFn = ups[i - 2] end
+				break
+			end
+		end
+		-- Ambil fungsi ketuk (tepat sebelum Bidang, atau cek nama fungsi)
+		if bidangIdx and type(ups[bidangIdx - 1]) == "function" then
+			ketukFn = ups[bidangIdx - 1]
+		elseif getinfoFn then
+			for i = 1, maxIdx do
+				if type(ups[i]) == "function" then
+					local okI, inf = pcall(getinfoFn, ups[i])
+					if okI and type(inf) == "table" and inf.name == "ketuk" then ketukFn = ups[i]; break end
+				end
+			end
+		end
+		-- Ambil tabel v_u_881 (sentuhan aktif) dari upvalue #1 posTahan untuk slider/spinner Natural mode
+		local touchTbl = nil
+		if posTahanFn then
+			local okP, pUps = pcall(getupFn, posTahanFn)
+			if okP and type(pUps) == "table" and type(pUps[1]) == "table" then
+				touchTbl = pUps[1]
+			end
+		end
+
+		ng.renderFn = fn
+		ng.osuGui = osuGui
+		ng.bidang = bidang
+		ng.autoUpIdx = autoIdx
+		ng.stUpIdx = 1
+		ng.modeUpIdx = 2
+		ng.ketukFn = ketukFn
+		ng.touchTbl = touchTbl
+		if osuData then ng.osuData = osuData end
+		local setUp = (type(debug) == "table" and type(debug.setupvalue) == "function" and debug.setupvalue)
+			or (type(setupvalue) == "function" and setupvalue)
+		ng.nativeAutoSupported = (setUp ~= nil and autoIdx ~= nil)
+		ng.engineLabel = ng.nativeAutoSupported and "NATIVE OSU ENGINE (100% SS)"
+			or (ketukFn and "NATIVE KETUK() SYNC" or "PROTOCOL KETUKOSU FALLBACK")
+		F.pushNgamenLog(("Engine Osu terhubung: %s (autoIdx=%s, ketuk=%s)"):format(
+			ng.engineLabel, tostring(autoIdx or "-"), tostring(ketukFn ~= nil)))
+		return true
+	end
+
+	-- Jalur 1 (tercepat & paling akurat): scan getconnections(RunService.RenderStepped)
+	local getconns = (type(getconnections) == "function") and getconnections or nil
+	if getconns then
+		local okC, conns = pcall(getconns, S.RunService.RenderStepped)
+		if okC and type(conns) == "table" then
+			for i = 1, #conns do
+				local okF, fn = pcall(function() return conns[i].Function end)
+				if okF and inspectCandidate(fn) then return true end
+			end
+		end
+	end
+
+	-- Jalur 2 fallback: scan getgc(false)
+	local getgcFn = (type(getgc) == "function") and getgc or nil
+	if getgcFn then
+		local okG, fns = pcall(getgcFn, false)
+		if okG and type(fns) == "table" then
+			for i = 1, #fns do
+				if inspectCandidate(fns[i]) then return true end
+			end
+		end
+	end
+	return false
+end
+
+-- Cari fungsi genjreng() asli milik NgamenUI dari GenjrengN.InputBegan agar animasi + audio + FireServer sinkron 100%
+local function getClassicGenjrengFn(btn)
+	local ng = ST.ngamen
+	if ng.classicGenjrengFn and ng.classicBtnRef == btn and btn and btn.Parent then
+		return ng.classicGenjrengFn
+	end
+	if not btn or not btn.Parent then return nil end
+	local getconns = (type(getconnections) == "function") and getconnections or nil
+	local getupFn = (type(debug) == "table" and type(debug.getupvalues) == "function" and debug.getupvalues)
+		or (type(getupvalues) == "function" and getupvalues)
+	if not getconns or not getupFn then return nil end
+	local okC, conns = pcall(getconns, btn.InputBegan)
+	if okC and type(conns) == "table" then
+		for i = 1, #conns do
+			local okF, fn = pcall(function() return conns[i].Function end)
+			if okF and type(fn) == "function" then
+				local okU, ups = pcall(getupFn, fn)
+				if okU and type(ups) == "table" then
+					for _, uv in pairs(ups) do
+						if type(uv) == "function" then
+							ng.classicGenjrengFn = uv
+							ng.classicBtnRef = btn
+							return uv
+						end
 					end
 				end
 			end
 		end
 	end
-	if (alsoVim or not fired) and S.VirtualInputManager then
-		local cx, cy = F.getGuiCenterXY(btn)
-		if cx and cy then
-			pcall(function()
-				S.VirtualInputManager:SendMouseMoveEvent(cx, cy, game)
-				S.VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-				S.VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-			end)
-			fired = true
-		end
-	end
-	return fired
+	return nil
 end
 
--- Auto-Tap tombol klasik di PlayerGui.NgamenGui.Wadah (GenjrengN / NgamenBesarN / NgamenN)
-function F.stepNgamenGuiButtons(now)
+-- Pilih ID lagu yang valid & bukan Boombox-locked (verifikasi dump_NgamenOsuUI.lua:3203)
+local function pickPlayableSongId()
 	local ng = ST.ngamen
-	if not C.autoNgamenGuiTap then return false end
-	if (now - ng.lastGuiTap) < 0.14 then return false end
-	local pg = S.LocalPlayer and S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
-	local ngGui = pg and pg:FindFirstChild("NgamenGui")
-	if not ngGui or (ngGui:IsA("ScreenGui") and not ngGui.Enabled) then return false end
-	local wadah = ngGui:FindFirstChild("Wadah")
-	if not wadah or not wadah.Visible then return false end
+	local hasBoombox = S.LocalPlayer and S.LocalPlayer:GetAttribute("Boombox") == true
+	local osuData = F.getNgamenOsuData()
+	local function isAllowed(id)
+		if not id then return false end
+		if not osuData or type(osuData.lagu) ~= "function" then return true end
+		local okL, info = pcall(osuData.lagu, id)
+		if not okL or type(info) ~= "table" then return false end
+		return (info.boombox ~= true) or hasBoombox
+	end
+	if ng.lastSongId and isAllowed(ng.lastSongId) then return ng.lastSongId end
+	if ng.osuGui and ng.osuGui.Parent then
+		local panel = ng.osuGui:FindFirstChild("PanelGelap")
+		local pilihan = panel and panel:GetAttribute("Pilihan")
+		if pilihan and isAllowed(pilihan) then return pilihan end
+	end
+	if osuData and type(osuData.LAGU) == "table" then
+		for _, lg in ipairs(osuData.LAGU) do
+			if lg and lg.id and ((lg.boombox ~= true) or hasBoombox) then return lg.id end
+		end
+	end
+	return nil
+end
 
-	-- Prioritas tombol aksi NgamenGui.Wadah sesuai struktur PlayerGui > NgamenGui > Wadah:
-	-- GenjrengN (tap genjreng utama) -> NgamenBesarN -> NgamenN
-	for _, bName in ipairs({ "GenjrengN", "NgamenBesarN", "NgamenN" }) do
-		local btn = wadah:FindFirstChild(bName)
-		if btn and btn:IsA("GuiObject") and btn.Visible and btn.AbsoluteSize.X > 4 and btn.AbsoluteSize.Y > 4 then
-			-- Hanya tap bila belum sedang hold slider Osu!
-			if ng.heldIdx == nil then
-				if F.tapGuiButton(btn, true) then
-					ng.lastGuiTap = now
-					ng.guiTapHits += 1
+-- Classic Ngamen Beat-Sync (GenjrengN tepat irama server) + Auto Mulai + Auto Replay Osu
+function F.stepClassicNgamen(now)
+	local ng = ST.ngamen
+	local rem = F.getNgamenRemote()
+	if not rem then return false end
+	local lp = S.LocalPlayer
+	local char = lp and lp.Character
+	local alat = char and char:GetAttribute("Ngamen")
+	local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
+	local ngGui = pg and pg:FindFirstChild("NgamenGui")
+	local wadah = ngGui and ngGui:FindFirstChild("Wadah")
+	local genjrengBtn = wadah and wadah:FindFirstChild("GenjrengN")
+
+	-- 1. CLASSIC NGAMEN (Mode Gampang / 1 Tombol GenjrengN): ketuk PRESISI tepat pada beat server!
+	local inOsuSong = (char and char:GetAttribute("NgamenLagu") ~= nil)
+	local isClassicMode = (alat ~= nil) and (not inOsuSong) and (
+		(lp and lp:GetAttribute("Set_NgamenGampang") == true)
+		or (genjrengBtn and genjrengBtn.Visible and ngGui and ngGui.Enabled)
+	)
+	if isClassicMode then
+		local pd = F.getPengamenData()
+		local jeda = CLASSIC_NGAMEN_JEDA[alat]
+		if pd and type(pd.jedaSasaran) == "function" then
+			local okJ, jv = pcall(pd.jedaSasaran, alat)
+			if okJ and type(jv) == "number" and jv > 0.1 then jeda = jv end
+		end
+		if jeda then
+			local srvNow = workspace:GetServerTimeNow()
+			local beat = math.floor(srvNow / jeda + 0.5)
+			local err = math.abs(srvNow - beat * jeda)
+			local win = (C.ngamenMode == "natural") and 0.065 or 0.045
+			if (alat ~= ng.lastClassicAlat or beat > ng.lastClassicBeat) and err <= win then
+				ng.lastClassicBeat = beat
+				ng.lastClassicAlat = alat
+				local gFn = genjrengBtn and getClassicGenjrengFn(genjrengBtn)
+				if gFn then
+					pcall(gFn)
+				else
+					pcall(function() rem:FireServer("ketuk", beat, 2) end)
+				end
+				ng.classicHits += 1
+				ng.hitsPas += 1
+				ng.totalHits += 1
+				ng.status = ("CLASSIC BEAT-SYNC (%s • Jeda %.2fd • PAS #%d)"):format(tostring(alat), jeda, ng.classicHits)
+				return true
+			end
+			ng.status = ("CLASSIC SIAGA (%s • Jeda %.2fd • Semangat %.0f%%)"):format(
+				tostring(alat), jeda, ((char and tonumber(char:GetAttribute("Semangat")) or 0) * 100))
+			return true
+		end
+	end
+
+	-- 2. AUTO MULAI & AUTO REPLAY LAGU OSU (hanya bila switch C.autoNgamenGuiTap aktif)
+	if not C.autoNgamenGuiTap then return false end
+	if not alat then
+		-- Belum mulai ngamen -> tekan "mulai" otomatis jika alat sudah dipakai di Lemari
+		local pakai = lp and lp:GetAttribute("NgamenPakai")
+		if pakai and pakai ~= "" and ngGui and ngGui.Enabled and (now - ng.lastAutoAction) >= 2.2 then
+			local b1 = wadah and wadah:FindFirstChild("NgamenBesarN")
+			local b2 = wadah and wadah:FindFirstChild("NgamenN")
+			if (b1 and b1.Visible) or (b2 and b2.Visible) then
+				ng.lastAutoAction = now
+				pcall(function() rem:FireServer("mulai") end)
+				ng.status = "Auto-Mulai Ngamen dikirim (" .. tostring(pakai) .. ")..."
+				F.pushNgamenLog("Auto-Mulai Ngamen (" .. tostring(pakai) .. ")")
+				return true
+			end
+		end
+	elseif not inOsuSong and (lp and lp:GetAttribute("Set_NgamenGampang") ~= true) then
+		-- Sedang di layar "pilih" atau "hasil" Osu -> auto mulai/replay lagu!
+		local mode = ng.osuMode
+		if mode == "hasil" then
+			if ng.hasilEnteredAt == 0 then ng.hasilEnteredAt = now end
+			if (now - ng.hasilEnteredAt) >= 2.2 and (now - ng.lastAutoAction) >= 2.0 then
+				local sid = pickPlayableSongId()
+				if sid then
+					ng.lastAutoAction = now
+					ng.hasilEnteredAt = 0
+					pcall(function() rem:FireServer("lagu", sid) end)
+					ng.status = "Auto-Replay lagu Osu..."
+					F.pushNgamenLog("Auto-Replay lagu ID " .. tostring(sid))
+					return true
+				end
+			end
+		elseif mode == "pilih" then
+			ng.hasilEnteredAt = 0
+			if (now - ng.lastAutoAction) >= 1.8 then
+				local sid = pickPlayableSongId()
+				if sid then
+					ng.lastAutoAction = now
+					pcall(function() rem:FireServer("lagu", sid) end)
+					ng.status = "Auto-Pilih & Mulai lagu Osu..."
+					F.pushNgamenLog("Auto-Mulai lagu ID " .. tostring(sid))
 					return true
 				end
 			end
@@ -3531,60 +3792,48 @@ end
 function F.findNgamenSession(forceScan)
 	local ng = ST.ngamen
 	local now = os.clock()
-	if not forceScan and (now - ng.lastGcScan) < 0.75 then return ng.session end
-	ng.lastGcScan = now
+	F.bindOsuEngine(forceScan)
 
-	local getgcFn = (type(getgc) == "function") and getgc or nil
-	if not getgcFn then
-		ng.gcSupported = false
-		ng.status = "Executor tidak mendukung getgc() — mode NgamenGui tetap aktif."
-		return nil
-	end
-	ng.gcSupported = true
+	local getupVal = (type(debug) == "table" and type(debug.getupvalue) == "function" and debug.getupvalue)
+		or (type(getupvalue) == "function" and getupvalue)
+	local best = nil
 
-	local best, bestMulai = nil, -1
-	local function checkCandidate(t)
-		if type(t) ~= "table" then return end
-		local daftar = rawget(t, "daftar")
-		local aktif  = rawget(t, "aktif")
-		local nilai  = rawget(t, "nilai")
-		local kepala = rawget(t, "kepala")
-		local jPas   = rawget(t, "jPas")
-		local jam    = rawget(t, "jam")
-		local lagu   = rawget(t, "l")
-		if type(daftar) == "table" and #daftar > 0
-			and type(aktif) == "table" and type(nilai) == "table" and type(kepala) == "table"
-			and type(jPas) == "number" and type(jam) == "number" and type(lagu) == "table" then
-			local dur = tonumber(rawget(lagu, "dur")) or 999
-			local mulai = tonumber(rawget(t, "mulai")) or 0
-			if jam >= -3 and jam <= (dur + 3) and mulai >= bestMulai then
-				best = t
-				bestMulai = mulai
-			end
+	-- Jalur 1 (O(1) instan): baca langsung upvalue v_u_346 (st) & v_u_347 (mode) dari RenderStepped NgamenOsuUI!
+	if ng.renderFn and getupVal then
+		local okM, md = pcall(getupVal, ng.renderFn, ng.modeUpIdx or 2)
+		if okM then ng.osuMode = (type(md) == "string") and md or nil end
+		local okS, st = pcall(getupVal, ng.renderFn, ng.stUpIdx or 1)
+		if okS and type(st) == "table" and type(rawget(st, "daftar")) == "table" and #rawget(st, "daftar") > 0 then
+			best = st
 		end
 	end
 
-	-- Jalur 1: scan getgc(true) untuk state table NgamenOsuUI aktif
-	local okGc, objs = pcall(getgcFn, true)
-	if okGc and type(objs) == "table" then
-		for i = 1, #objs do
-			checkCandidate(objs[i])
-		end
-	end
-
-	-- Jalur 2 fallback: bila getgc(true) tidak menyertakan table, scan upvalue fungsi
-	if not best then
-		local getupFn = (type(debug) == "table" and type(debug.getupvalues) == "function" and debug.getupvalues)
-			or (type(getupvalues) == "function" and getupvalues)
-		if getupFn then
-			local okF, fns = pcall(getgcFn, false)
-			if okF and type(fns) == "table" then
-				for i = 1, #fns do
-					local fn = fns[i]
-					if type(fn) == "function" then
-						local okU, ups = pcall(getupFn, fn)
-						if okU and type(ups) == "table" then
-							for _, uv in pairs(ups) do checkCandidate(uv) end
+	-- Jalur 2 fallback: scan getgc(true) bila getconnections tidak tersedia
+	if not best and (forceScan or (now - ng.lastGcScan) >= 0.75) then
+		ng.lastGcScan = now
+		local getgcFn = (type(getgc) == "function") and getgc or nil
+		if getgcFn then
+			local bestMulai = -1
+			local okGc, objs = pcall(getgcFn, true)
+			if okGc and type(objs) == "table" then
+				for i = 1, #objs do
+					local t = objs[i]
+					if type(t) == "table" then
+						local daftar = rawget(t, "daftar")
+						local aktif = rawget(t, "aktif")
+						local nilai = rawget(t, "nilai")
+						local kepala = rawget(t, "kepala")
+						local jPas = rawget(t, "jPas")
+						local lagu = rawget(t, "l")
+						local mulai = tonumber(rawget(t, "mulai"))
+						if type(daftar) == "table" and #daftar > 0
+							and type(aktif) == "table" and type(nilai) == "table" and type(kepala) == "table"
+							and type(jPas) == "number" and type(lagu) == "table" and mulai then
+							local dur = tonumber(rawget(lagu, "dur")) or 999
+							local jamEst = getOsuJam(t)
+							if jamEst >= -5 and jamEst <= (dur + 4) and mulai >= bestMulai then
+								best = t; bestMulai = mulai
+							end
 						end
 					end
 				end
@@ -3594,16 +3843,19 @@ function F.findNgamenSession(forceScan)
 
 	if best then
 		local l = best.l or {}
-		local key = tostring(l.id or "0") .. ":" .. tostring(math.floor(tonumber(best.mulai) or 0))
+		local sid = best.id or l.id
+		if sid then ng.lastSongId = sid end
+		local key = tostring(sid or "0") .. ":" .. tostring(math.floor(tonumber(best.mulai) or 0))
 		if key ~= ng.songKey then
-			F.releaseNgamenPointer()
+			F.clearNgamenFakeTouch()
 			ng.session = best
 			ng.songKey = key
 			ng.sent = {}
 			ng.tapped = {}
 			ng.offsets = {}
 			ng.scanIdx = 1
-			ng.lastJam = tonumber(best.jam) or 0
+			ng.hasilEnteredAt = 0
+			ng.lastJam = getOsuJam(best)
 			ng.lastJamClock = now
 			ng.status = ("OSU AKTIF: %s (BPM %.0f • %d not)"):format(tostring(l.judul or "Lagu"), tonumber(l.bpm) or 0, #best.daftar)
 			F.pushNgamenLog(("Terhubung Osu: %s (%d not, Lv.%s)"):format(tostring(l.judul or "Lagu"), #best.daftar, tostring(best.tingkat or l.tingkat or 1)))
@@ -3611,9 +3863,11 @@ function F.findNgamenSession(forceScan)
 			ng.session = best
 		end
 	else
-		F.releaseNgamenPointer()
+		F.clearNgamenFakeTouch()
 		ng.session = nil
-		ng.status = C.autoNgamenGuiTap and "Siaga Osu + Auto-Tap NgamenGui.Wadah..." or "Menunggu lagu Ngamen dimulai di game..."
+		if not C.autoNgamenGuiTap then
+			ng.status = "Siaga Osu (" .. ng.engineLabel .. ")..."
+		end
 	end
 	return ng.session
 end
@@ -3625,209 +3879,164 @@ function F.stepAutoNgamen()
 		return
 	end
 	local now = os.clock()
-	local st = ng.session
+	local st = F.findNgamenSession(false)
 
-	-- Validasi apakah sesi Osu masih berjalan (jam terus maju); bila berhenti >2.2d, lepas pointer & scan baru
-	if st then
-		local jamNow = tonumber(st.jam)
-		local dur = tonumber(st.l and st.l.dur) or 999
-		if not jamNow or type(st.daftar) ~= "table" or jamNow > (dur + 2) then
-			F.releaseNgamenPointer()
-			st = nil; ng.session = nil
-		else
-			if math.abs(jamNow - ng.lastJam) > 0.0001 then
-				ng.lastJam = jamNow
-				ng.lastJamClock = now
-			elseif (now - ng.lastJamClock) > 2.2 then
-				F.releaseNgamenPointer()
-				st = nil; ng.session = nil
-			end
+	-- Mode Perfect + Slider ON + Native Engine tersedia -> aktifkan flag auto-play native NgamenOsuUI (v_u_1068)!
+	local wantNative = (C.ngamenMode == "perfect") and (C.ngamenSlider == true) and ng.nativeAutoSupported
+	F.setNativeOsuAuto(wantNative)
+
+	if not st or st.selesai then
+		F.clearNgamenFakeTouch()
+		F.stepClassicNgamen(now)
+		if ST.activePage == "ngamen" and (now - ng.lastUiRefresh) >= 0.35 then
+			ng.lastUiRefresh = now
+			pcall(F.renderNgamenTab)
 		end
-	end
-	if not st then
-		st = F.findNgamenSession(false)
-		if not st then
-			-- Saat Osu tidak aktif, jalankan Auto-Tap tombol NgamenGui.Wadah (GenjrengN / NgamenBesarN / NgamenN)
-			F.stepNgamenGuiButtons(now)
-			if ST.activePage == "ngamen" and (now - ng.lastUiRefresh) >= 0.4 then
-				ng.lastUiRefresh = now
-				pcall(F.renderNgamenTab)
-			end
-			return
-		end
+		return
 	end
 
-	local vim = S.VirtualInputManager
+	-- Jika Native Auto-Play Engine aktif -> NgamenOsuUI sendiri mengeksekusi 100% Tap, Slider & Spinner tiap RenderStepped!
+	if ng.nativeAutoOn then
+		ng.status = ("NATIVE SS AKTIF: %s (Skor %d • Combo x%d)"):format(
+			tostring(st.l and st.l.judul or "Lagu"), tonumber(st.skor) or 0, tonumber(st.combo) or 0)
+		ng.scanIdx = math.max(1, tonumber(st.iLewat) or 1)
+		if ST.activePage == "ngamen" and (now - ng.lastUiRefresh) >= 0.25 then
+			ng.lastUiRefresh = now
+			pcall(F.renderNgamenTab)
+		end
+		return
+	end
+
+	-- Jalur Natural Pro (92% PAS / 8% OKE) atau Fallback bila setupvalue tidak tersedia:
 	local rem = F.getNgamenRemote()
-	local jam = tonumber(st.jam) or 0
+	local osuData = F.getNgamenOsuData()
+	local jam = getOsuJam(st)
 	local daftar = st.daftar
 	local total = #daftar
 	local jPas = math.max(0.05, tonumber(st.jPas) or 0.12)
 	local jOke = math.max(jPas + 0.04, tonumber(st.jOke) or 0.22)
 	local mel  = math.max(jOke + 0.04, tonumber(st.mel) or 0.27)
 
-	-- Jika sedang hold slider/spinner yang waktunya sudah lewat -> lepas pointer!
-	if ng.heldIdx ~= nil then
-		local hNote = daftar[ng.heldIdx]
-		local hEnd = hNote and (tonumber(hNote.akhir) or tonumber(hNote.t)) or 0
-		if not hNote or jam > (hEnd + 0.06) then
-			F.releaseNgamenPointer()
-		end
-	end
-
-	-- Majukan pointer scanIdx melewati not yang sudah selesai agar O(1) per frame
+	-- Majukan pointer scanIdx sejalan dengan iLewat game
+	if tonumber(st.iLewat) and st.iLewat > ng.scanIdx then ng.scanIdx = st.iLewat end
 	while ng.scanIdx <= total do
 		local n0 = daftar[ng.scanIdx]
-		local endT = (n0 and (tonumber(n0.akhir) or tonumber(n0.t))) or 0
-		if (ng.sent[ng.scanIdx] or st.nilai[ng.scanIdx] ~= nil) and jam > (endT + 0.15) then
+		local endT = n0 and ((tonumber(n0.t) or 0) + (tonumber(n0.dur) or 0)) or 0
+		if (ng.sent[ng.scanIdx] or st.nilai[ng.scanIdx] ~= nil) and jam > (endT + 0.1) then
 			ng.scanIdx += 1
-		elseif jam > (endT + mel + 0.12) then
+		elseif jam > (endT + mel + 0.15) then
 			ng.scanIdx += 1
 		else
 			break
 		end
 	end
 
-	-- Helper ambil koordinat layar not aktif (prioritas GuiObject a.bola/a.f -> fallback proporsi viewport note.x/note.y)
-	local function getNoteScreenXY(idx, note, preferBall)
-		local act = st.aktif and st.aktif[idx]
-		if type(act) == "table" then
-			local targetGui = (preferBall and act.bola) or act.f or act.bIsi or act.wadah
-			if targetGui then
-				local cx, cy = F.getGuiCenterXY(targetGui)
-				if cx and cy then return cx, cy, targetGui end
-			end
-		end
-		local cam = workspace.CurrentCamera
-		local vp = cam and cam.ViewportSize or Vector2.new(1024, 768)
-		local nx = tonumber(note.x) or 0.5
-		local ny = tonumber(note.y) or 0.5
-		return math.floor(vp.X * math.clamp(nx, 0.05, 0.95)), math.floor(vp.Y * math.clamp(ny, 0.08, 0.92)), nil
-	end
-
-	-- Cek maksimal 8 not terdekat yang aktif pada frame ini (mendukung tap 1, 2, 3 cepat & slider/spinner!)
+	local wantTouchPos = nil
 	local hiScan = math.min(total, ng.scanIdx + 8)
 	for idx = ng.scanIdx, hiScan do
 		local note = daftar[idx]
-		if note then
+		if note and st.nilai[idx] == nil then
 			local tHit = tonumber(note.t) or 0
-			local tEnd = tonumber(note.akhir) or tHit
+			local dur  = tonumber(note.dur) or 0
+			local tEnd = tHit + dur
 			local jenis = tonumber(note.jenis) or 0
 
-			-- 1. Tentukan jitter humanis per not sekali saja
+			-- 1. Tentukan jitter humanis per not (Natural: 92% PAS / 8% OKE, Perfect fallback: <= 12ms)
 			local off = ng.offsets[idx]
 			if not off then
 				local wantOke = (C.ngamenMode == "natural") and (math.random() < 0.08)
 				if wantOke then
 					local sign = math.random() < 0.5 and -1 or 1
-					off = { grade = 1, delta = sign * (jPas + 0.015 + math.random() * math.max(0.01, (jOke - jPas) * 0.55)) }
+					off = { grade = 1, delta = sign * (jPas + 0.015 + math.random() * math.max(0.01, (jOke - jPas) * 0.50)) }
 				else
-					local maxJ = (C.ngamenMode == "natural") and math.min(0.036, jPas * 0.30) or math.min(0.018, jPas * 0.15)
+					local maxJ = (C.ngamenMode == "natural") and math.min(0.036, jPas * 0.30) or math.min(0.012, jPas * 0.12)
 					off = { grade = 2, delta = (math.random() * 2 - 1) * maxJ }
 				end
 				ng.offsets[idx] = off
 			end
 			local fireAt = tHit + off.delta
 
-			-- 2. JALUR UTAMA: REAL TAP / DRAG / SPIN FISIK DI LAYAR (biar NgamenOsuUI sendiri menghitung skor, combo, nSentuh & SFX!)
-			if not ng.tapped[idx] and jam >= fireAt and jam <= (tHit + jOke) and st.nilai[idx] == nil and not st.kepala[idx] then
+			-- 2. JALUR NATIVE KETUK() untuk Tap (jenis 0) & Kepala Slider (jenis 1)
+			if jenis ~= 2 and not ng.tapped[idx] and not st.kepala[idx] and jam >= fireAt and jam <= (tHit + jOke) then
 				ng.tapped[idx] = true
-				local cx, cy = getNoteScreenXY(idx, note, false)
-				if vim and cx and cy then
-					if ng.heldIdx ~= nil and ng.heldIdx ~= idx then
-						F.releaseNgamenPointer()
-					end
-					if jenis == 1 and C.ngamenSlider then
-						-- Slider: tekan & tahan di kepala, lalu geser setiap frame mengikuti Bola!
-						pcall(function()
-							vim:SendMouseMoveEvent(cx, cy, game)
-							vim:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-						end)
-						ng.heldIdx = idx; ng.heldX = cx; ng.heldY = cy
-					elseif jenis == 2 and C.ngamenSlider then
-						-- Spinner: tekan & tahan lalu putar melingkar di tengah!
-						pcall(function()
-							vim:SendMouseMoveEvent(cx + 80, cy, game)
-							vim:SendMouseButtonEvent(cx + 80, cy, 0, true, game, 1)
-						end)
-						ng.heldIdx = idx; ng.heldX = cx + 80; ng.heldY = cy; ng.spinAng = 0
-					else
-						-- Not Tap normal (jenis == 0): tap fisik langsung di pusat lingkaran Not!
-						pcall(function()
-							vim:SendMouseMoveEvent(cx, cy, game)
-							vim:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-							vim:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-						end)
+				if ng.ketukFn and ng.bidang then
+					local pos = getOsuNotePos(ng.bidang, note)
+					if pos then
+						pcall(ng.ketukFn, pos, nil)
 					end
 				end
 			end
 
-			-- 3. SLIDER DRAG & SPINNER SPIN BERKELANJUTAN TIAP FRAME (selama tHit..tEnd)
-			if C.ngamenSlider and jam >= (tHit - 0.01) and jam <= (tEnd + 0.06) then
-				if jenis == 1 then
-					local act = st.aktif and st.aktif[idx]
-					if type(act) == "table" then
-						act.lacak = true
-						act.lacakBaru = true
-						st.iIkut = idx
-						if type(act.hasil) == "table" and type(act.bagian) == "table" then
-							for bIdx, bg in ipairs(act.bagian) do
-								if jam >= (tHit + (tonumber(bg.t) or 0) - 0.02) then
-									act.hasil[bIdx] = 1
-								end
-							end
-						end
+			-- 3. NATIVE TOUCH-TRACKING (v_u_881) untuk Slider Body (jenis 1) & Spinner (jenis 2)
+			if C.ngamenSlider and ng.touchTbl and ng.bidang and jam >= (tHit - 0.01) and jam <= (tEnd + 0.04) then
+				local act = st.aktif and st.aktif[idx]
+				if jenis == 1 and type(act) == "table" and act.bola and act.bola.Parent then
+					local okB, bp, bs = pcall(function() return act.bola.AbsolutePosition, act.bola.AbsoluteSize end)
+					if okB and bp and bs then
+						wantTouchPos = bp + bs * 0.5
 					end
-					if vim and ng.heldIdx == idx then
-						local bx, by = getNoteScreenXY(idx, note, true)
-						if bx and by then
-							pcall(function() vim:SendMouseMoveEvent(bx, by, game) end)
-							ng.heldX = bx; ng.heldY = by
-						end
-					end
-				elseif jenis == 2 and vim and ng.heldIdx == idx then
-					local sx, sy = getNoteScreenXY(idx, note, false)
-					if sx and sy then
-						ng.spinAng = (ng.spinAng + 0.85) % (math.pi * 2)
-						local rx = math.floor(sx + math.cos(ng.spinAng) * 90)
-						local ry = math.floor(sy + math.sin(ng.spinAng) * 90)
-						pcall(function() vim:SendMouseMoveEvent(rx, ry, game) end)
-						ng.heldX = rx; ng.heldY = ry
+				elseif jenis == 2 and type(act) == "table" and act.pusat then
+					local okA, bPos = pcall(function() return ng.bidang.AbsolutePosition end)
+					if okA and bPos then
+						ng.spinAng = (ng.spinAng + 0.55) % (math.pi * 2)
+						local ctr = bPos + act.pusat
+						wantTouchPos = ctr + Vector2.new(math.cos(ng.spinAng) * 90, math.sin(ng.spinAng) * 90)
 					end
 				end
 			end
 
-			-- 4. HYBRID SAFETY NET (0.068d sesudah tHit — masih jauh di dalam jPas 0.12d!):
-			--    Cek apakah Real Tap tadi sudah diproses oleh NgamenOsuUI; jika BELUM, kirim fallback ketukOsu agar 0 MISS!
-			if not ng.sent[idx] and ng.tapped[idx] then
-				if st.kepala[idx] or st.nilai[idx] ~= nil then
-					-- Real Tap SUKSES diproses langsung oleh NgamenOsuUI! Jangan double-fire!
+			-- 4. EXACT PROTOCOL FALLBACK (hanya bila ng.ketukFn gagal/tidak tersedia di executor)
+			if not ng.sent[idx] and rem then
+				if st.nilai[idx] ~= nil then
 					ng.sent[idx] = true
-					ng.realTapHits += 1
 					ng.totalHits += 1
 					if st.nilai[idx] == 2 then ng.hitsPas += 1 elseif st.nilai[idx] == 1 then ng.hitsOke += 1 end
-				elseif jam >= (tHit + math.min(0.068, jPas * 0.62)) and jam <= (tHit + jOke) then
-					local realErr = math.clamp(jam - tHit, -jOke, jOke)
-					local grade = math.abs(realErr) <= jPas and 2 or 1
-					ng.sent[idx] = true
-					st.kepala[idx] = true
-					st.nilai[idx] = grade
-					if type(st.selisih) == "table" then table.insert(st.selisih, realErr) end
-					if grade == 2 then st.pas = (tonumber(st.pas) or 0) + 1; ng.hitsPas += 1
-					else st.oke = (tonumber(st.oke) or 0) + 1; ng.hitsOke += 1 end
-					ng.totalHits += 1
-					st.combo = (tonumber(st.combo) or 0) + 1
-					st.comboMaks = math.max(tonumber(st.comboMaks) or 0, st.combo)
-					if jenis == 0 and st.aktif and type(st.aktif[idx]) == "table" and st.aktif[idx].f then
-						pcall(function() st.aktif[idx].f.Visible = false end)
+				elseif not ng.ketukFn then
+					if jenis == 0 and jam >= fireAt and jam <= (tHit + jOke) then
+						local err = math.clamp(jam - tHit, -jOke, jOke)
+						local gr = math.abs(err) <= jPas and 2 or 1
+						ng.sent[idx] = true; st.kepala[idx] = true; st.nilai[idx] = gr
+						pcall(function() rem:FireServer("ketukOsu", idx, gr, err) end)
+						ng.totalHits += 1
+						if gr == 2 then ng.hitsPas += 1 else ng.hitsOke += 1 end
+					elseif jenis == 1 and C.ngamenSlider and jam >= (tEnd - 0.01) then
+						local act = st.aktif and st.aktif[idx]
+						local nBag = (type(act) == "table" and type(act.bagian) == "table" and #act.bagian)
+							or (osuData and type(osuData.bagianSlider) == "function" and #osuData.bagianSlider(note, st.bpm or 120)) or 2
+						ng.sent[idx] = true; st.kepala[idx] = true; st.nilai[idx] = 2
+						pcall(function() rem:FireServer("ketukOsu", idx, 2, string.rep("1", math.max(2, nBag))) end)
+						ng.totalHits += 1; ng.hitsPas += 1
+					elseif jenis == 2 and C.ngamenSlider and jam >= (tEnd - 0.01) then
+						local act = st.aktif and st.aktif[idx]
+						local perlu = (type(act) == "table" and tonumber(act.perlu))
+							or (osuData and type(osuData.putaranPerlu) == "function" and osuData.putaranPerlu(note, st.tingkat or 1)) or 4
+						local putaran = math.floor(perlu * 1.3 * 100) / 100
+						ng.sent[idx] = true; st.kepala[idx] = true; st.nilai[idx] = 2
+						pcall(function() rem:FireServer("ketukOsu", idx, 2, putaran) end)
+						ng.totalHits += 1; ng.hitsPas += 1
 					end
-					if rem then pcall(function() rem:FireServer("ketukOsu", idx, grade, realErr) end) end
 				end
 			end
 		end
 	end
 
-	-- Update tampilan tab Auto Ngamen (throttle 0.25d agar ringan di mobile)
+	-- Update virtual touch di tabel v_u_881 milik NgamenOsuUI (untuk Natural Slider & Spinner)
+	if wantTouchPos and ng.touchTbl then
+		if not ng.fakeTouch then
+			ng.fakeTouch = { UserInputState = Enum.UserInputState.Change, Position = Vector3.new(wantTouchPos.X, wantTouchPos.Y, 0) }
+		else
+			ng.fakeTouch.UserInputState = Enum.UserInputState.Change
+			ng.fakeTouch.Position = Vector3.new(wantTouchPos.X, wantTouchPos.Y, 0)
+		end
+		pcall(function() ng.touchTbl[ng.fakeTouch] = true end)
+		ng.fakeTouchActive = true
+	elseif ng.fakeTouchActive then
+		F.clearNgamenFakeTouch()
+	end
+
+	ng.status = ("%s: %s (Skor %d • Combo x%d)"):format(
+		C.ngamenMode == "natural" and "NATURAL PRO" or "FALLBACK SYNC",
+		tostring(st.l and st.l.judul or "Lagu"), tonumber(st.skor) or 0, tonumber(st.combo) or 0)
 	if ST.activePage == "ngamen" and (now - ng.lastUiRefresh) >= 0.25 then
 		ng.lastUiRefresh = now
 		pcall(F.renderNgamenTab)
@@ -4277,49 +4486,58 @@ function F.buildNgamenPage(pNgamen)
 		end)
 	end
 
-	addNgSwitch("AUTO NGAMEN OSU (REAL TAP + DRAG)", "Tap fisik ke lingkaran Not/Slider/Spinner + safety-net ketukOsu!", "autoNgamen", T.Lime, function(on)
+	addNgSwitch("AUTO NGAMEN OSU + CLASSIC (100% SYNC)", "Native engine NgamenOsuUI (Tap/Slider/Spinner) + Beat-Sync GenjrengN", "autoNgamen", T.Lime, function(on)
 		if on then
-			ST.ngamen.status = "Mencari sesi lagu Ngamen..."
+			ST.ngamen.status = "Menghubungkan engine NgamenOsuUI..."
 			F.findNgamenSession(true)
-			F.notify("Auto Ngamen v6.2", "AKTIF! Real Tap + Slider Drag + NgamenGui.Wadah siap.", 4)
+			local wantNative = (C.ngamenMode == "perfect") and (C.ngamenSlider == true) and ST.ngamen.nativeAutoSupported
+			F.setNativeOsuAuto(wantNative)
+			F.notify("Auto Ngamen v6.3", "AKTIF! Engine: " .. tostring(ST.ngamen.engineLabel), 4)
 		else
 			F.releaseNgamenPointer()
 			ST.ngamen.status = "MATI (aktifkan switch di atas)"
 		end
 	end)
-	addNgSwitch("AUTO-DRAG SLIDER & SPIN SPINNER", "Tahan & geser mengikuti Bola slider + putar spinner otomatis", "ngamenSlider", T.Cyan)
-	addNgSwitch("AUTO TAP NGAMENGUI (Genjreng/Ngamen)", "Tap otomatis GenjrengN / NgamenBesarN / NgamenN di PlayerGui.NgamenGui", "autoNgamenGuiTap", T.Amber)
+	addNgSwitch("AUTO SLIDER & SPINNER (FULL BITSTRING)", "Ikuti bola slider (tick/balik/ekor 100%) + putar spinner 1.3x bonus", "ngamenSlider", T.Cyan, function(on)
+		if C.autoNgamen then
+			F.setNativeOsuAuto((C.ngamenMode == "perfect") and on and ST.ngamen.nativeAutoSupported)
+		end
+	end)
+	addNgSwitch("AUTO MULAI & AUTO REPLAY LAGU", "Otomatis mulai ngamen (mulai) + replay lagu Osu di layar Hasil/Pilih", "autoNgamenGuiTap", T.Amber)
 
 	ord += 1
-	New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Cyan, Text = "MODE AKURASI TIMING (JITTER HUMANIS):", Parent = sc })
+	New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Cyan, Text = "MODE AKURASI TIMING:", Parent = sc })
 	ord += 1
 	local mRow = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Parent = sc })
 	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), Parent = mRow })
 	for _, md in ipairs({
-		{ id = "perfect", lbl = "PAS 100% (Perfect)" },
+		{ id = "perfect", lbl = "PAS 100% (Native SS)" },
 		{ id = "natural", lbl = "Natural Pro (92% PAS)" },
 	}) do
 		local b = New("TextButton", { Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Text, Text = md.lbl, Parent = mRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
 		bindClick(b, function()
 			C.ngamenMode = md.id; F.saveConfig(); F.syncControls()
+			if C.autoNgamen then
+				F.setNativeOsuAuto((md.id == "perfect") and C.ngamenSlider and ST.ngamen.nativeAutoSupported)
+			end
 			F.pushNgamenLog("Mode akurasi -> " .. md.lbl)
 		end)
 		UI.ngamenModeBtns[md.id] = b
 	end
 
 	ord += 1
-	UI.btnNgamenScan = New("TextButton", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = T.Purple, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = Color3.new(1, 1, 1), Text = "SCAN / HUBUNGKAN SESI NGAMEN SEKARANG", Parent = sc }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	UI.btnNgamenScan = New("TextButton", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = T.Purple, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = Color3.new(1, 1, 1), Text = "SCAN / HUBUNGKAN ENGINE NGAMEN SEKARANG", Parent = sc }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
 	bindClick(UI.btnNgamenScan, function()
 		local st = F.findNgamenSession(true)
 		pcall(F.renderNgamenTab)
-		F.notify("Auto Ngamen", st and ("Terhubung ke: " .. tostring(st.l and st.l.judul or "Lagu aktif")) or "Belum ada lagu Ngamen berjalan. Mulai ngamen dulu!", 4)
+		F.notify("Auto Ngamen v6.3", st and ("Terhubung ke: " .. tostring(st.l and st.l.judul or "Lagu aktif")) or ("Engine: " .. tostring(ST.ngamen.engineLabel) .. " — siap saat lagu mulai!"), 4)
 	end)
 
 	ord += 1
 	New("TextLabel", {
 		LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 72), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.25, BorderSizePixel = 0,
 		Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Muted,
-		Text = "CARA PAKAI AUTO NGAMEN:\n1. Nyalakan 'AUTO NGAMEN OSU' di atas (pilih PAS 100% atau Natural Pro).\n2. Mulai main Ngamen / pilih lagu di game seperti biasa.\n3. Bot membaca jadwal not langsung dari NgamenOsuUI & mengetuk tepat waktu (<= 0.03d dari beat) + auto-track slider tanpa ganggu Auto-Trade FLOP!",
+		Text = "CARA PAKAI AUTO NGAMEN v6.3:\n1. Nyalakan 'AUTO NGAMEN OSU + CLASSIC' (PAS 100% memakai auto-play native NgamenOsuUI: Tap + Slider + Spinner = SS!).\n2. Untuk Mode Gampang (GenjrengN), bot otomatis ketuk tepat beat server (Semangat 100%).\n3. Nyalakan 'AUTO MULAI & REPLAY' bila ingin loop lagu otomatis tanpa ganggu Auto-Trade FLOP!",
 		Parent = sc,
 	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
 
@@ -4351,29 +4569,32 @@ function F.renderNgamenTab()
 	local st = ng.session
 	if UI.ngamenStatusLbl and UI.ngamenStatusLbl.Parent then
 		UI.ngamenStatusLbl.Text = "Status: " .. tostring(C.autoNgamen and ng.status or "MATI (aktifkan switch di kiri)")
-		UI.ngamenStatusLbl.TextColor3 = (C.autoNgamen and st) and T.Green or (C.autoNgamen and T.Amber or T.Muted)
+		UI.ngamenStatusLbl.TextColor3 = (C.autoNgamen and (st or ng.nativeAutoOn)) and T.Green or (C.autoNgamen and T.Amber or T.Muted)
 	end
 	if UI.ngamenStatsLbl and UI.ngamenStatsLbl.Parent then
 		if st and type(st.daftar) == "table" then
 			local l = st.l or {}
-			local jam = tonumber(st.jam) or 0
+			local jam = math.max(0, getOsuJam(st))
 			local dur = tonumber(l.dur) or 0
 			local total = #st.daftar
-			local done = math.min(total, math.max(0, ng.scanIdx - 1))
-			UI.ngamenStatsLbl.Text = ("Lagu   : %s (BPM %.0f • Lv.%s)\nProgres: %d/%d not (%.1fd / %.0fd)\nHasil  : PAS %d | OKE %d | MISS %d (RealTap: %d)\nCombo  : %d (Max %d) | Skor: %d | Uang: %s"):format(
+			local done = math.min(total, math.max(0, (tonumber(st.iLewat) or ng.scanIdx) - 1))
+			UI.ngamenStatsLbl.Text = ("Lagu   : %s (BPM %.0f • Lv.%s) [%s]\nProgres: %d/%d not (%.1fd / %.0fd)\nHasil  : PAS %d | OKE %d | MISS %d\nCombo  : %d (Max %d) | Skor: %d | Uang: %s"):format(
 				tostring(l.judul or "-"), tonumber(l.bpm) or 0, tostring(st.tingkat or l.tingkat or 1),
+				ng.nativeAutoOn and "NATIVE SS" or (C.ngamenMode == "natural" and "NATURAL" or "FALLBACK"),
 				done, total, jam, dur,
-				tonumber(st.pas) or 0, tonumber(st.oke) or 0, tonumber(st.meleset) or 0, ng.realTapHits,
+				tonumber(st.pas) or 0, tonumber(st.oke) or 0, tonumber(st.meleset) or 0,
 				tonumber(st.combo) or 0, tonumber(st.comboMaks) or 0, tonumber(st.skor) or 0,
 				F.formatRp(tonumber(st.uang) or 0)
 			)
 		else
-			local pg = S.LocalPlayer and S.LocalPlayer:FindFirstChildOfClass("PlayerGui")
-			local hasNgGui = pg and pg:FindFirstChild("NgamenGui") ~= nil
-			UI.ngamenStatsLbl.Text = ("Lagu   : Menunggu sesi Osu / NgamenGui...\nRealTap: %d | Tap NgamenGui: %d | PAS %d / OKE %d\nNgamenGui: %s | VIM: %s\nRemote : %s"):format(
-				ng.realTapHits, ng.guiTapHits, ng.hitsPas, ng.hitsOke,
-				hasNgGui and "TERDETEKSI" or "Tidak aktif",
-				S.VirtualInputManager and "SIAP" or "Fallback",
+			local lp = S.LocalPlayer
+			local char = lp and lp.Character
+			local alat = char and char:GetAttribute("Ngamen")
+			UI.ngamenStatsLbl.Text = ("Engine : %s\nAlat   : %s | Mode Osu: %s\nClassic: %d beat PAS | Total Hit: %d\nRemote : %s"):format(
+				tostring(ng.engineLabel),
+				tostring(alat or (lp and lp:GetAttribute("NgamenPakai")) or "-"),
+				tostring(ng.osuMode or "Idle"),
+				ng.classicHits, ng.totalHits,
 				F.getNgamenRemote() and "Remotes.Ngamen SIAP" or "Belum ditemukan"
 			)
 		end
@@ -5485,9 +5706,9 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] Pure FLOP Physics + Hybrid Real-Tap Auto Ngamen v6.2 (VIM Real Tap + Slider Drag + NgamenGui) loaded!")
-F.pushLog("Terminal v6.2 aktif — Fisika FLOP + Hybrid Real-Tap Auto Ngamen & NgamenGui siap...")
-F.notify("FLOP Smart AI v6.2", "Aktif! Auto Ngamen Hybrid Real Tap + Slider Drag + NgamenGui siap.", 4)
+print("[FlopAI] Pure FLOP Physics + 100% Synced Auto Ngamen v6.3 (Native Osu SS + Classic Beat-Sync) loaded!")
+F.pushLog("Terminal v6.3 aktif — Fisika FLOP + Auto Ngamen Native Osu & Classic Beat-Sync siap...")
+F.notify("FLOP Smart AI v6.3", "Aktif! Auto Ngamen Native Osu (SS) + Classic Beat-Sync siap.", 4)
 
 -- Timer 60d berbasis RunService.Heartbeat (anti-beku, 0 Tween, 0.5d throttle, otomatis putus saat close)
 do
