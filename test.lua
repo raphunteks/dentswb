@@ -1,127 +1,83 @@
-local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
-local Http = game:GetService("HttpService")
-local LP = Players.LocalPlayer
+local SSS = game:GetService("ServerScriptService")
 
-local DIR = "FLOP_DUMP_V2"
+local DIR = "FLOP_DUMP_CHECK"
 if makefolder and (not isfolder or not isfolder(DIR)) then pcall(makefolder, DIR) end
 
 local out = {}
 local function log(s) out[#out + 1] = tostring(s) end
 
-local function safeJson(v)
-    local ok, res = pcall(function() return Http:JSONEncode(v) end)
-    return ok and res or tostring(v)
-end
-
-local function matchFlop(name)
+local keys = { "pasarmesin", "pasarrah", "pasar", "flop", "kabar", "agenda", "suasana", "luncur" }
+local function hit(name)
     local n = tostring(name or ""):lower()
-    for _, k in ipairs({ "flop", "pasar", "berita", "agenda", "kejadian", "saham", "kripto", "trader", "sultan", "musim", "rilis" }) do
+    for _, k in ipairs(keys) do
         if n:find(k, 1, true) then return true end
     end
     return false
 end
 
-log("=== 1. REMOTES (FLOP / PASAR / BERITA / AGENDA) ===")
-local remFolder = RS:FindFirstChild("Remotes")
-if remFolder then
-    for _, r in ipairs(remFolder:GetChildren()) do
-        if matchFlop(r.Name) then
-            log(r.ClassName .. " : " .. r.Name)
-        end
-    end
+local found = {}
+local seen = {}
+local function add(srcTag, inst)
+    if typeof(inst) ~= "Instance" or seen[inst] then return end
+    local okN, nm = pcall(function() return inst.Name end)
+    local okC, cl = pcall(function() return inst.ClassName end)
+    if not okN or not hit(nm) then return end
+    seen[inst] = true
+    local okP, path = pcall(function() return inst:GetFullName() end)
+    found[#found + 1] = { tag = srcTag, inst = inst, name = nm, cls = okC and cl or "?", path = okP and path or nm }
 end
 
-log("\n=== 2. ATTRIBUTES DI REPLICATEDSTORAGE ===")
-for k, v in pairs(RS:GetAttributes()) do
-    if matchFlop(k) then
-        local sv = (typeof(v) == "string" and #v > 220) and (v:sub(1, 220) .. "... (len=" .. #v .. ")") or tostring(v)
-        log("RS." .. k .. " [" .. typeof(v) .. "] = " .. sv)
-    end
+-- 1. Cek langsung ServerScriptService (normalnya 0 di client Roblox)
+local okS, sssKids = pcall(function() return SSS:GetDescendants() end)
+log("=== 1. ServerScriptService di Client ===")
+log("Total child di SSS: " .. tostring(okS and #sssKids or ("ERR: " .. tostring(sssKids))))
+if okS then for _, v in ipairs(sssKids) do add("SSS", v) end end
+
+-- 2. Cek getnilinstances()
+if type(getnilinstances) == "function" then
+    local okN, nils = pcall(getnilinstances)
+    log("Total getnilinstances: " .. tostring(okN and #nils or 0))
+    if okN then for _, v in ipairs(nils) do add("NIL", v) end end
+else
+    log("getnilinstances: tidak tersedia")
 end
 
-log("\n=== 3. ATTRIBUTES DI WORKSPACE & LOCALPLAYER (FLOP) ===")
-for k, v in pairs(workspace:GetAttributes()) do
-    if matchFlop(k) then log("WS." .. k .. " = " .. tostring(v)) end
-end
-for k, v in pairs(LP:GetAttributes()) do
-    if matchFlop(k) then log("LP." .. k .. " = " .. tostring(v)) end
+-- 3. Cek getloadedmodules()
+if type(getloadedmodules) == "function" then
+    local okM, mods = pcall(getloadedmodules)
+    log("Total getloadedmodules: " .. tostring(okM and #mods or 0))
+    if okM then for _, v in ipairs(mods) do add("LOADED", v) end end
+else
+    log("getloadedmodules: tidak tersedia")
 end
 
-log("\n=== 4. SIMPAN RAW LIVE JSON (FlopHarga, FlopBerita, FlopAgenda/Kejadian/Keadaan) ===")
-if writefile then
-    for k, v in pairs(RS:GetAttributes()) do
-        if matchFlop(k) and typeof(v) == "string" and #v > 2 then
-            local fname = DIR .. "/attr_RS_" .. k .. ".json"
-            pcall(writefile, fname, v)
-            log("Saved attr: " .. fname .. " (len=" .. #v .. ")")
-        end
-    end
-    local per = RS:FindFirstChild("Peringkat")
-    if per then
-        for _, c in ipairs(per:GetDescendants()) do
-            if matchFlop(c.Name) and c:IsA("StringValue") then
-                log("Peringkat." .. c:GetFullName() .. " len=" .. #c.Value)
+-- 4. Cek ReplicatedStorage
+for _, v in ipairs(RS:GetDescendants()) do add("RS", v) end
+
+log("\n=== 2. HASIL TEMUAN MODUL/SCRIPT FLOP/PASAR ===")
+local canDec = (typeof(decompile) == "function")
+for _, item in ipairs(found) do
+    local isScript = item.cls == "ModuleScript" or item.cls == "LocalScript" or item.cls == "Script"
+    local extra = ""
+    if isScript and canDec and writefile then
+        local nmLow = item.name:lower()
+        -- Decompile semua modul baru (terutama PasarMesin2 / PasarRahasia / yang belum kita punya)
+        if nmLow:find("mesin") or nmLow:find("rahasia") or nmLow:find("kabar") or nmLow:find("agenda") or nmLow:find("suasana") or item.tag == "SSS" or item.tag == "NIL" then
+            local okD, src = pcall(decompile, item.inst)
+            if okD and type(src) == "string" and #src > 0 then
+                local fn = DIR .. "/dump_" .. item.tag .. "_" .. item.name .. ".lua"
+                pcall(writefile, fn, src)
+                extra = " -> SAVED " .. fn .. " (" .. #src .. "b)"
+            else
+                extra = " -> DECOMPILE FAIL: " .. tostring(src)
             end
         end
     end
+    log(("[%s] %s | %s%s"):format(item.tag, item.cls, item.path, extra))
 end
 
-log("\n=== 5. DECOMPILE SEMUA MODULE TERKAIT FLOP / PASAR / AGENDA / KEJADIAN ===")
-local targets = {}
-local seen = {}
-local function collectFrom(root)
-    if not root then return end
-    for _, inst in ipairs(root:GetDescendants()) do
-        if (inst:IsA("ModuleScript") or inst:IsA("LocalScript")) and matchFlop(inst.Name) and not seen[inst] then
-            seen[inst] = true
-            targets[#targets + 1] = inst
-        end
-    end
-end
-collectFrom(RS)
-local ps = LP:FindFirstChild("PlayerScripts")
-collectFrom(ps)
-local pg = LP:FindFirstChild("PlayerGui")
-collectFrom(pg)
-
--- Pastikan HpClient parent (FlopApp & sibling) ikut ter-scan
-local hp = LP:FindFirstChild("HpClient", true)
-if hp and hp.Parent then collectFrom(hp.Parent) end
-
-local canDec = (typeof(decompile) == "function")
-for _, mod in ipairs(targets) do
-    local tag = mod.ClassName .. " | " .. mod:GetFullName()
-    if canDec and writefile then
-        local okD, src = pcall(decompile, mod)
-        if okD and type(src) == "string" and #src > 0 then
-            local fname = DIR .. "/dump_" .. mod.Name .. ".lua"
-            pcall(writefile, fname, src)
-            log("[OK] " .. tag .. " -> " .. fname .. " (" .. #src .. " bytes)")
-        else
-            log("[FAIL] " .. tag .. " err=" .. tostring(src))
-        end
-    else
-        log("[FOUND] " .. tag)
-    end
-end
-
-log("\n=== 6. CEK READ-ONLY REMOTES.FLOP (AKUN) ===")
-local flopRem = remFolder and remFolder:FindFirstChild("Flop")
-if flopRem and flopRem:IsA("RemoteFunction") then
-    local okA, resA = pcall(function() return flopRem:InvokeServer("akun") end)
-    if okA and type(resA) == "table" then
-        local keys = {}
-        for k in pairs(resA) do keys[#keys + 1] = tostring(k) end
-        table.sort(keys)
-        log("Flop('akun') keys: " .. table.concat(keys, ", "))
-        if writefile then pcall(writefile, DIR .. "/sample_akun.json", safeJson(resA)) end
-    else
-        log("Flop('akun') err: " .. tostring(resA))
-    end
-end
-
-local summary = table.concat(out, "\n")
-if writefile then pcall(writefile, DIR .. "/SUMMARY_FLOP_V2.txt", summary) end
-print(summary)
-if setclipboard then pcall(setclipboard, summary) end
+local txt = table.concat(out, "\n")
+if writefile then pcall(writefile, DIR .. "/CHECK_RESULT.txt", txt) end
+print(txt)
+if setclipboard then pcall(setclipboard, txt) end
