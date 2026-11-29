@@ -197,7 +197,7 @@ local FALLBACK_ASET = {
 	{ id = "DUNE", nama = "Golden Dune Towers", jenis = "Global", dasar = 9800,  vol = 0.02,   tarik = 0.018, sifat = "sedang" },
 	{ id = "EAGL", nama = "Eagle Coin",         jenis = "Global", dasar = 640,   vol = 0.05,   tarik = 0.01,  sifat = "liar" },
 	{ id = "PENY", nama = "Penny Coin",         jenis = "Global", dasar = 45,    vol = 0.012,  tarik = 0.03,  sifat = "stabil" },
-	{ id = "USD",  nama = "US Dollar",          jenis = "Valas",  dasar = 16000, vol = 0.0035, tarik = 0.02,  sifat = "stabil", spread = 0.025 },
+	{ id = "USD",  nama = "US Dollar",          jenis = "Valas",  dasar = 20000, vol = 0.0035, tarik = 0.02,  sifat = "stabil", spread = 0.025 },
 }
 
 local ASSET_COLORS = {
@@ -306,6 +306,13 @@ local ST = {
 	currentJam       = 0,
 	lastProcessedJam = -1,
 	beritaList       = {},
+	kabarList        = {},
+	agendaList       = {},
+	suasanaData      = nil,
+	rawKabarCache    = nil,
+	rawAgendaCache   = nil,
+	rawSuasanaCache  = nil,
+	FlopKabarRemote  = nil,
 	lastNewsSig      = "",
 	akunData         = nil,
 	paperAkun        = nil,
@@ -1392,7 +1399,7 @@ function F.pushWebSnapshot()
 		bot = {
 			autoTrade = C.autoTrade, paperTrade = C.paperTrade, noSellAtLoss = C.noSellAtLoss,
 			stylePreset = C.stylePreset, sisaDetik = F.getSisaDetik(), currentJam = ST.currentJam,
-			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v7.1",
+			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v7.2",
 		},
 		holdings = holdings, market = market, history = history, news = news, sultanBoard = sultan,
 		hermes = {
@@ -1470,8 +1477,18 @@ function F.initGameRefs()
 	end)
 end
 
+local function pickIndoText(v)
+	if type(v) == "string" then return v end
+	if type(v) == "table" then return tostring(v.id or v.en or "") end
+	return ""
+end
+
 function F.getBeritaAlasan(b)
 	if type(b) ~= "table" then return "" end
+	local isi = pickIndoText(b.isi)
+	if isi ~= "" then return isi end
+	local jdl = pickIndoText(b.judul)
+	if jdl ~= "" then return jdl end
 	if ST.BeritaData and type(ST.BeritaData.alasan) == "function" then
 		local ok, s = pcall(ST.BeritaData.alasan, b)
 		if ok and type(s) == "string" and s ~= "" then return s end
@@ -1568,10 +1585,49 @@ function F.readMarketSnapshot()
 	for id, hist in pairs(ST.hargaMap) do
 		F.stitchExtendedHistory(id, hist, ST.currentJam)
 	end
+	-- Baca data FLOP V2 (Pasar2): FlopKabar, FlopAgenda, FlopSuasana!
+	local rawK = S.ReplicatedStorage:GetAttribute("FlopKabar")
+	if type(rawK) == "string" and rawK ~= ST.rawKabarCache then
+		local okK, decK = pcall(function() return S.HttpService:JSONDecode(rawK) end)
+		if okK and type(decK) == "table" then ST.kabarList = decK; ST.rawKabarCache = rawK end
+	end
+	local rawAg = S.ReplicatedStorage:GetAttribute("FlopAgenda")
+	if type(rawAg) == "string" and rawAg ~= ST.rawAgendaCache then
+		local okAg, decAg = pcall(function() return S.HttpService:JSONDecode(rawAg) end)
+		if okAg and type(decAg) == "table" then
+			table.sort(decAg, function(a, b) return (tonumber(a.s) or 0) < (tonumber(b.s) or 0) end)
+			ST.agendaList = decAg; ST.rawAgendaCache = rawAg
+		end
+	end
+	local rawSua = S.ReplicatedStorage:GetAttribute("FlopSuasana")
+	if type(rawSua) == "string" and rawSua ~= ST.rawSuasanaCache then
+		local okS, decS = pcall(function() return S.HttpService:JSONDecode(rawSua) end)
+		if okS and type(decS) == "table" then ST.suasanaData = decS; ST.rawSuasanaCache = rawSua end
+	end
+
+	-- Sinkronkan ST.beritaList: utamakan FlopKabar V2 bila FlopBerita lama kosong []
 	local rawB = S.ReplicatedStorage:GetAttribute("FlopBerita")
-	if type(rawB) == "string" then
+	local oldBerita = nil
+	if type(rawB) == "string" and #rawB > 2 then
 		local okB, decB = pcall(function() return S.HttpService:JSONDecode(rawB) end)
-		if okB and type(decB) == "table" then ST.beritaList = decB end
+		if okB and type(decB) == "table" and #decB > 0 then oldBerita = decB end
+	end
+	if #ST.kabarList > 0 then
+		local norm = {}
+		for i = 1, math.min(20, #ST.kabarList) do
+			local k = ST.kabarList[i]
+			if type(k) == "table" then
+				local pv = tonumber(k.p) or 0
+				table.insert(norm, {
+					id = k.id or (tostring(k.j or "PASAR"):upper()),
+					j = k.j, p = pv, a = pv >= 0 and 1 or -1, n = tonumber(k.n) or ST.currentJam, s = tonumber(k.s),
+					judul = k.judul, isi = k.isi, catatan = k.catatan,
+				})
+			end
+		end
+		ST.beritaList = norm
+	elseif oldBerita then
+		ST.beritaList = oldBerita
 	end
 	return ST.currentJam
 end
@@ -1829,6 +1885,139 @@ function F.getAllRecentNews(id, jam, maxCount)
 	return list
 end
 
+-- Konteks FLOP V2 (Pasar2): gabungkan FlopSuasana + Dunia (Cuaca/Musim/LB/Gurun) + FlopAgenda + FlopKabar (gosip/sektor/minyak/ambil_untung/luncur)!
+function F.getPasar2Context(id, jam)
+	local meta = ST.ASET_BY_ID[id] or {}
+	local nowJam = tonumber(jam) or ST.currentJam or 0
+	local bias = 0
+	local bonusScore = 0
+	local blockReason = nil
+	local notes = {}
+	local agendaNote = nil
+	local suaV, suaNama = 3, "Normal"
+
+	-- 1. Suasana Pasar & Kondisi Dunia (RS.FlopSuasana)
+	local sua = ST.suasanaData
+	if type(sua) == "table" then
+		if type(sua.sua) == "table" then
+			suaV = tonumber(sua.sua.v) or 3
+			suaNama = pickIndoText(sua.sua.nama)
+			if suaNama == "" then suaNama = ({ "Panik", "Lesu", "Normal", "Ramai" })[suaV] or "Normal" end
+			if suaV == 1 then bias -= 0.30; table.insert(notes, "Pasar PANIK")
+			elseif suaV == 2 then bias -= 0.12
+			elseif suaV == 4 then bias += 0.18; bonusScore += 6 end
+		end
+		for _, d in ipairs(sua.dunia or {}) do
+			local dk, dv = d.k, tonumber(d.v) or 1
+			if dk == "gurun" and dv == 2 and (id == "CRVN" or id == "DUNE") then
+				bias -= 0.45; blockReason = blockReason or "Cuaca Badai Pasir Sultan Sands (menekan " .. id .. ")"
+				table.insert(notes, "Badai Pasir!")
+			elseif dk == "cuaca" and dv == 3 then
+				if id == "SNDL" then bias += 0.25; bonusScore += 6; table.insert(notes, "Banjir (SNDL+)")
+				elseif id == "LELE" or id == "JALI" then bias -= 0.30; table.insert(notes, "Banjir (-)") end
+			elseif dk == "musim" and dv == 2 and (id == "TRMN" or id == "ANGK") then
+				bias += 0.28; bonusScore += 7; table.insert(notes, "Musim Mudik (+)")
+			elseif dk == "lb" and dv == 2 and (id == "YCHT" or id == "HTDG" or id == "RAMN") then
+				bias += 0.22; bonusScore += 5; table.insert(notes, "Liberty Bay Panas (+)")
+			end
+		end
+	end
+
+	-- 2. Agenda Terdekat (RS.FlopAgenda): harga sering bergerak MENJELANG tick s!
+	for _, ag in ipairs(ST.agendaList or {}) do
+		if ag.id == id and tonumber(ag.s) then
+			local rem = tonumber(ag.s) - nowJam
+			if rem >= -2 and rem <= 150 then
+				local f = tonumber(ag.f) or 2
+				local fLbl = f == 1 and "Bagus" or (f == 3 and "Jelek" or "Biasa")
+				agendaNote = ("Agenda %s (%dm lagi • Ramalan: %s)"):format(id, math.max(0, rem), fLbl)
+				table.insert(notes, agendaNote)
+				if f == 1 and rem >= 2 and rem <= 75 then
+					bias += 0.35; bonusScore += 10
+				elseif f == 3 and rem >= 0 and rem <= 90 then
+					bias -= 0.42
+					blockReason = blockReason or ("Agenda ramalan JELEK (%dm lagi)"):format(math.max(0, rem))
+				end
+				break
+			end
+		end
+	end
+
+	-- 3. Kabar Live (RS.FlopKabar): gosip, ambil_untung, sektor, minyak, berita, luncur!
+	local resolvedGosip = false
+	for _, k in ipairs(ST.kabarList or {}) do
+		local age = nowJam - (tonumber(k.n) or 0)
+		if age >= 0 and age <= 180 then
+			local j = tostring(k.j or "")
+			local p = tonumber(k.p) or 0
+			local txtLow = (pickIndoText(k.judul) .. " " .. pickIndoText(k.isi)):lower()
+			if k.id == id then
+				if j == "gosip_benar" or j == "gosip_bantah" then
+					if age <= 90 then resolvedGosip = true end
+					if age <= 20 then
+						bias += math.clamp(p / 10, -0.4, 0.4)
+						table.insert(notes, ("%s %+.1f%% (%dm)"):format(j == "gosip_benar" and "Gosip Benar" or "Gosip Bantah", p, age))
+					end
+				elseif j == "gosip" and age <= 95 and not resolvedGosip then
+					if p < -0.5 then
+						bias -= 0.40
+						blockReason = blockReason or ("Gosip negatif aktif (%.1f%%, %dm lalu — rawan lanjut turun)"):format(p, age)
+						table.insert(notes, ("Gosip %.1f%% (%dm)"):format(p, age))
+					elseif p > 0.5 then
+						bias += 0.28; bonusScore += 6
+						table.insert(notes, ("Gosip +%.1f%% (%dm)"):format(p, age))
+					end
+				elseif j == "ambil_untung" and age <= 30 then
+					bias -= 0.35
+					if age <= 15 then
+						blockReason = blockReason or ("Baru Ambil Untung besar (%.1f%%, %dm lalu)"):format(p, age)
+					end
+					table.insert(notes, ("Ambil Untung %.1f%% (%dm)"):format(p, age))
+				elseif j == "luncur" and age <= 15 then
+					blockReason = blockReason or "Baru Diluncurkan Ulang (tunggu stabil)"
+					table.insert(notes, "Baru Luncur Ulang")
+				elseif (j == "berita" or j == "agenda_hasil") and age <= 25 then
+					bias += math.clamp(p / 12, -0.35, 0.35)
+					table.insert(notes, ("%s %+.1f%% (%dm)"):format(j == "agenda_hasil" and "Hasil Agenda" or "Berita", p, age))
+				end
+			elseif j == "sektor" and age <= 120 then
+				if meta.jenis == "Kripto" and txtLow:find("kripto") then
+					if txtLow:find("lesu") or txtLow:find("jual") or txtLow:find("turun") then
+						bias -= 0.35
+						blockReason = blockReason or "Sektor Kripto sedang lesu"
+						table.insert(notes, "Sektor Kripto Lesu")
+					elseif txtLow:find("ramai") or txtLow:find("naik") or txtLow:find("borong") then
+						bias += 0.25; bonusScore += 5; table.insert(notes, "Sektor Kripto Ramai")
+					end
+				elseif meta.jenis == "Saham" and txtLow:find("saham") then
+					if txtLow:find("lesu") or txtLow:find("jual") or txtLow:find("turun") then
+						bias -= 0.30; table.insert(notes, "Sektor Saham Lesu")
+					elseif txtLow:find("ramai") or txtLow:find("naik") then
+						bias += 0.22; bonusScore += 5
+					end
+				end
+			elseif j == "minyak" and age <= 180 and (id == "GRNG" or id == "IJAH") then
+				if txtLow:find("naik") or txtLow:find("pusing") or txtLow:find("mahal") then
+					bias -= 0.35
+					blockReason = blockReason or "Harga Minyak Goreng naik (menekan " .. id .. ")"
+					table.insert(notes, "Minyak Naik (-)")
+				elseif txtLow:find("turun") or txtLow:find("murah") then
+					bias += 0.28; bonusScore += 7; table.insert(notes, "Minyak Turun (+)")
+				end
+			end
+		end
+	end
+
+	return {
+		suaV = suaV, suaNama = suaNama,
+		bias = math.clamp(bias, -1, 1),
+		bonusScore = bonusScore,
+		blockReason = blockReason,
+		agendaNote = agendaNote,
+		summary = ("Suasana: %s%s"):format(suaNama, #notes > 0 and (" • " .. table.concat(notes, " | ", 1, math.min(2, #notes))) or ""),
+	}
+end
+
 -- Cross-Market Breadth (19 aset sekaligus): membaca rezim global PasarMesin2 secara realtime!
 function F.computeMarketBreadth()
 	local up1, dn1, up3, dn3, up5, dn5, tot = 0, 0, 0, 0, 0, 0, 0
@@ -2038,54 +2227,84 @@ function F.extractFeatures(id, hist, endIdx, jam, mem)
 		and (diskonPct >= 4.5 or zScore <= -1.0 or (newsTxt and newsTxt:sub(1, 1) == "-"))
 		and (accel > 0 or chg1t >= -0.45 or rsi10 <= 38 or price > lo3 * 1.001)
 
-	-- Quant Telemetry v5.3 (dari Extended Ring Buffer hingga 180t bila evaluasi live)
+	-- Quant Telemetry v7.2 (Kalibrasi Nyata PasarMesin2 + Pasar2!)
 	local qSrc = (endIdx == #hist) and (F.getChartHist(id) or hist) or hist
 	local qs = F.computeQuantStats(qSrc, (endIdx == #hist) and #qSrc or endIdx, vol)
 	local chg5t = (#qSrc > 5 and qSrc[#qSrc - 5] > 0) and ((price / qSrc[#qSrc - 5] - 1) * 100) or chg3t
-	-- Jalur Grafik Tinggi-Rendah 12J: deteksi pantulan zona bawah (rangePos <= 30% atau dekat S1), BERLAKU walau harga > dasar!
+	local span12Pct = lo12 > 0 and ((hi12 / lo12 - 1) * 100) or 0
+	local isV2 = ((jam or ST.currentJam or 0) > 84239) or (ST.suasanaData ~= nil) or (#ST.kabarList > 0) or (qs.realVol > 0 and qs.realVol < vol * 0.35)
+	local p2 = (endIdx == #hist) and F.getPasar2Context(id, jam) or { suaV = 3, suaNama = "Normal", bias = 0, bonusScore = 0, summary = "Suasana: Normal" }
+	local effVol = isV2 and math.max(qs.realVol, 0.00045) or math.max(qs.realVol, vol)
+
+	-- Deteksi Pantulan 12J nyata (tidak lagi tertipu diskon palsu dari dasar V1!)
 	local isChartLowBounce = (not isFallingKnife)
-		and (rangePos <= 0.30 or (qs.distS1Pct or 99) <= 2.2)
-		and (accel > 0 or chg1t >= -0.35 or (qs.rsi7 or rsi10) <= 38 or price > lo3 * 1.001)
-		and (hi12 > lo12 * 1.015)
-	local regime = "RANDOM_CHOP"
-	if isFallingKnife or (qs.volRatio >= 1.55 and chg3t <= -3.0) then regime = "SHOCK_DOWN"
-	elseif qs.volRatio >= 1.55 and chg3t >= 3.0 then regime = "SHOCK_UP"
-	elseif ema3 > ema10 and ema10 > qs.ema20 and (qs.acf1 >= 0.10 or chg5t >= 2.5) then regime = "TRENDING_UP"
-	elseif ema3 < ema10 and ema10 < qs.ema20 and (qs.acf1 >= 0.10 or chg5t <= -2.5) then regime = "TRENDING_DOWN"
-	elseif math.abs(zScore) >= 1.35 or qs.acf1 <= -0.16 then regime = "MEAN_REVERT"
+		and (rangePos <= 0.30 or (qs.distS1Pct or 99) <= 1.2)
+		and (accel > 0 or chg1t >= -0.25 or (qs.rsi7 or rsi10) <= 36 or price > lo3 * 1.0005)
+		and (span12Pct >= 0.8)
+	if isV2 then
+		isBottomRebound = isChartLowBounce and (p2.blockReason == nil) and (p2.bias >= -0.20)
 	end
 
-	-- Proyeksi Matematis Jujur v5.3: Pure OU Mean-Reversion + Regime-Gated Drift (hanya jika ACF > 0.12) + Kalibrasi Bias Hermes!
-	local trendDrift = (qs.acf1 > 0.12) and math.clamp(qs.avgRet5 * math.min(qs.acf1, 0.45), -vol * 0.6, vol * 0.6) or 0
-	local biasCorr = ST.hermesBrain and math.clamp((ST.hermesBrain.bias60sPct or 0) / 100, -0.02, 0.02) * 0.45 or 0
+	local regime = "RANDOM_CHOP"
+	local shockTh = isV2 and math.max(1.2, effVol * 100 * 3.5) or 3.0
+	local trendTh = isV2 and math.max(0.45, effVol * 100 * 1.8) or 2.5
+	if isFallingKnife or (qs.volRatio >= 1.55 and chg3t <= -shockTh) then regime = "SHOCK_DOWN"
+	elseif qs.volRatio >= 1.55 and chg3t >= shockTh then regime = "SHOCK_UP"
+	elseif ema3 > ema10 and ema10 > qs.ema20 and (qs.acf1 >= 0.08 or chg5t >= trendTh) then regime = "TRENDING_UP"
+	elseif ema3 < ema10 and ema10 < qs.ema20 and (qs.acf1 >= 0.08 or chg5t <= -trendTh) then regime = "TRENDING_DOWN"
+	elseif (not isV2 and math.abs(zScore) >= 1.35) or (isV2 and (rangePos <= 0.14 or rangePos >= 0.86) and span12Pct >= 1.0) or qs.acf1 <= -0.18 then
+		regime = "MEAN_REVERT"
+	end
+
+	-- Proyeksi Matematis Jujur v7.2 (PasarMesin2):
+	-- Di V2, TIDAK lagi menarik lurus ke meta.dasar lama! Gunakan anchor dinamis EMA20 + tren ter-damping + bias katalis Pasar2 + koridor probabilitas +-1.35 sigma!
+	local trendDrift = (qs.acf1 > 0.05 or math.abs(chg5t) >= trendTh)
+		and math.clamp(qs.avgRet5 * 0.45, -effVol * 0.85, effVol * 0.85) or 0
+	local catDrift = isV2 and (p2.bias * effVol * 0.90) or 0
+	local biasCorr = ST.hermesBrain and math.clamp((ST.hermesBrain.bias60sPct or 0) / 100, -effVol, effVol) * 0.25 or 0
+	local dynAnchor = (qs.ema20 and qs.ema20 > 0) and qs.ema20 or ((hi12 + lo12) * 0.5)
+	local logVsAnchor = math.log(math.max(1e-6, price) / math.max(1e-6, dynAnchor))
 	local function projK(k)
-		local ouLog = xLog * ((1 - tarik) ^ k)
-		local pK = dasar * math.exp(ouLog + trendDrift * math.min(k, 4) * 0.55 + biasCorr)
+		local pK
+		if isV2 then
+			-- Mean reversion halus ke EMA20 (bukan dasar V1!) + damped local drift + katalis Pasar2
+			local revStep = -logVsAnchor * (1 - (0.94 ^ k)) * 0.45
+			local drStep = (trendDrift + catDrift) * math.min(k, 5) * 0.65 + biasCorr
+			local maxMove = math.clamp(effVol * math.sqrt(k) * 1.4, 0.002, 0.06)
+			local totLog = math.clamp(revStep + drStep, -maxMove, maxMove)
+			pK = price * math.exp(totLog)
+		else
+			local ouLog = xLog * ((1 - tarik) ^ k)
+			pK = dasar * math.exp(ouLog + trendDrift * math.min(k, 4) * 0.55 + biasCorr)
+		end
 		return pK, price > 0 and ((pK / price - 1) * 100) or 0
 	end
 	local projP1, fc1m = projK(1)
 	local projP3, fc3m = projK(3)
 	local projP5, fc5m = projK(5)
 	local projP10, fc10m = projK(10)
-	local effVol = math.max(qs.realVol, vol)
-	local range60Low = math.max(0.01, projP1 * math.exp(-effVol * 0.85))
-	local range60High = projP1 * math.exp(effVol * 0.85)
-	local snr5m = math.abs(fc5m) / math.max(0.5, effVol * 100 * math.sqrt(5) * 0.5)
+	local range60Low  = math.max(0.01, projP1  * math.exp(-effVol * 1.25))
+	local range60High = projP1  * math.exp(effVol * 1.25)
+	local projLo5m    = math.max(0.01, projP5  * math.exp(-effVol * math.sqrt(5) * 1.30))
+	local projHi5m    = projP5  * math.exp(effVol * math.sqrt(5) * 1.30)
+	local projLo10m   = math.max(0.01, projP10 * math.exp(-effVol * math.sqrt(10) * 1.35))
+	local projHi10m   = projP10 * math.exp(effVol * math.sqrt(10) * 1.35)
+	local snr5m = math.abs(fc5m) / math.max(0.15, effVol * 100 * math.sqrt(5) * 0.65)
 	local signalQuality = "NOISE_SKIP"
-	if isBottomRebound or math.abs(zScore) >= 1.45 or snr5m >= 0.70 or regime == "TRENDING_UP" or regime == "SHOCK_DOWN" then
+	if isBottomRebound or math.abs(p2.bias) >= 0.30 or snr5m >= 0.75 or regime == "TRENDING_UP" or regime == "SHOCK_DOWN" then
 		signalQuality = "KUAT"
-	elseif math.abs(zScore) >= 0.85 or snr5m >= 0.35 or regime == "MEAN_REVERT" or regime == "TRENDING_DOWN" then
+	elseif snr5m >= 0.35 or regime == "MEAN_REVERT" or regime == "TRENDING_DOWN" or math.abs(p2.bias) >= 0.15 then
 		signalQuality = "SEDANG"
 	end
-	local entryRp = isBottomRebound and price or math.min(price, math.max(qs.s1 * 1.008, lo12 * 1.015, dasar * 0.94))
-	local tpRp = math.max(projP10, qs.r1 * 0.99, price * 1.04, dasar * 1.02)
+	local entryRp = isBottomRebound and price or math.min(price, math.max(qs.s1 * 1.003, lo12 * 1.005))
+	local tpRp = isV2 and math.max(hi12, projHi10m, price * 1.015) or math.max(projP10, qs.r1 * 0.99, price * 1.04, dasar * 1.02)
 
 	local fcTag = "DATAR"
-	if isFallingKnife then fcTag = "PISAU JATUH"
-	elseif isBottomRebound and fc5m >= 1.5 then fcTag = "DASAR->MEROKET"
-	elseif fc5m >= 2.5 or fc10m >= 4.5 then fcTag = "CALON MEROKET"
-	elseif fc5m >= 0.8 then fcTag = "NAIK"
-	elseif fc5m <= -1.8 or (rangePos >= 0.82 and chg1t < -0.6) then fcTag = "RAWAN DROP"
+	if isFallingKnife or p2.blockReason then fcTag = p2.blockReason and "WASPADA" or "PISAU JATUH"
+	elseif isBottomRebound and fc5m >= 0.35 then fcTag = "PANTUL NAIK"
+	elseif fc10m >= 1.2 or (p2.bias >= 0.30 and fc5m > 0.2) then fcTag = "NAIK KUAT"
+	elseif fc5m >= 0.25 then fcTag = "NAIK TIPIS"
+	elseif fc5m <= -0.35 or (rangePos >= 0.85 and chg1t < -0.2) then fcTag = "RAWAN DROP"
 	end
 
 	return {
@@ -2098,8 +2317,9 @@ function F.extractFeatures(id, hist, endIdx, jam, mem)
 		isFallingKnife = isFallingKnife, isBottomRebound = isBottomRebound, isChartLowBounce = isChartLowBounce,
 		forecast1m = fc1m, forecast3m = fc3m, forecast5m = fc5m, forecast10m = fc10m,
 		projPrice1m = projP1, projPrice3m = projP3, projPrice5m = projP5, projPrice10m = projP10,
+		projLo5m = projLo5m, projHi5m = projHi5m, projLo10m = projLo10m, projHi10m = projHi10m,
 		range60Low = range60Low, range60High = range60High, snr5m = snr5m,
-		regime = regime, signalQuality = signalQuality, qs = qs,
+		regime = regime, signalQuality = signalQuality, qs = qs, pasar2 = p2, isV2 = isV2,
 		entryRp = entryRp, tpRp = tpRp, forecastTag = fcTag,
 	}
 end
@@ -2152,30 +2372,35 @@ function F.predictForward(id, ignoreAi)
 		end
 	end
 
-	-- Skor prediksi cepat + proyeksi 5-10 menit (OU Mean-Reversion + Range 12J + Velocity/Accel + RSI)
-	local dropRisk = 0
-	if qI.direction == "DROP" then dropRisk += 2 end
-	if qI.zScore >= 0.9 then dropRisk += 2 elseif qI.zScore >= 0.45 then dropRisk += 1 end
-	if (qI.rangePos or 0.5) >= 0.82 then dropRisk += 2 end
-	if (qI.forecast5m or 0) <= -1.8 then dropRisk += 2 end
-	if qI.rsi >= 66 then dropRisk += 1 end
-	if qI.chg1t < -0.5 then dropRisk += 2 end
-	if qI.ema3 < qI.ema10 then dropRisk += 1 end
+	-- Skor prediksi jujur V2 (anti double-counting dasar lama! Sinkron Pasar2 + tren 12J nyata!)
+	local p2 = qI.pasar2 or { bias = 0, suaV = 3 }
+	local dropRisk, upPower = 0, 0
 
-	local upPower = 0
-	if qI.direction == "NAIK" then upPower += 2 end
-	if qI.isBottomRebound then upPower += 3 end
-	if (qI.forecast5m or 0) >= 2.0 then upPower += 2 elseif (qI.forecast5m or 0) >= 0.8 then upPower += 1 end
-	if qI.zScore <= -0.7 then upPower += 2 elseif qI.zScore <= -0.2 then upPower += 1 end
-	if qI.chg1t > 0.5 and qI.chg3t > 0.8 then upPower += 2 end
-	if qI.ema3 > qI.ema10 and qI.rsi < 72 then upPower += 1 end
+	if qI.regime == "TRENDING_UP" then upPower += 2
+	elseif qI.regime == "TRENDING_DOWN" or qI.regime == "SHOCK_DOWN" then dropRisk += 3 end
+
+	if p2.bias >= 0.25 then upPower += 2 elseif p2.bias <= -0.25 then dropRisk += 2 end
+	if p2.blockReason then dropRisk += 2 end
+	if qI.isBottomRebound and not p2.blockReason then upPower += 2 end
+	if (qI.rangePos or 0.5) >= 0.86 then dropRisk += 2 end
+	if (qI.forecast5m or 0) >= 0.30 then upPower += 1 elseif (qI.forecast5m or 0) <= -0.30 then dropRisk += 1 end
+	if qI.ema3 > qI.ema10 and qI.chg3t > 0.15 then upPower += 1
+	elseif qI.ema3 < qI.ema10 and qI.chg3t < -0.15 then dropRisk += 1 end
+
+	-- Jika RANDOM_CHOP tanpa katalis kuat -> JUJUR katakan HOLD / DATAR (JANGAN palsu 90%!)
+	if qI.regime == "RANDOM_CHOP" and math.abs(p2.bias or 0) < 0.25 and not p2.blockReason then
+		local flatConf = math.clamp(math.floor(((qI.confidence or 52) + 50) * 0.5), 50, 58)
+		return "HOLD", flatConf, ("Pasar datar / RANDOM_CHOP (+5m: %+.2f%%)"):format(qI.forecast5m or 0)
+	end
 
 	if dropRisk >= upPower + 2 then
-		return "DROP", math.clamp(55 + dropRisk * 5, 55, 96), ("Prediksi akan DROP (+5m: %+.1f%%)"):format(qI.forecast5m or 0)
+		local c = math.clamp(54 + (dropRisk - upPower) * 6, 56, 86)
+		return "DROP", c, ("Rawan DROP (+5m: %+.2f%% • %s)"):format(qI.forecast5m or 0, p2.summary or "-")
 	elseif upPower >= dropRisk + 2 then
-		return "NAIK", math.clamp(55 + upPower * 5, 55, 96), ("Prediksi %s (+5m: %+.1f%%, +10m: %+.1f%%)"):format(qI.forecastTag or "NAIK", qI.forecast5m or 0, qI.forecast10m or 0)
+		local c = math.clamp(54 + (upPower - dropRisk) * 6, 56, 86)
+		return "NAIK", c, ("Cenderung NAIK (+5m: %+.2f%% • %s)"):format(qI.forecast5m or 0, p2.summary or "-")
 	end
-	return "HOLD", 55, ("Prediksi DATAR (+5m: %+.1f%%)"):format(qI.forecast5m or 0)
+	return "HOLD", math.clamp(qI.confidence or 54, 50, 60), ("Netral / Tunggu (+5m: %+.2f%%)"):format(qI.forecast5m or 0)
 end
 
 function F.evaluateAll(isNewTick)
@@ -2224,8 +2449,9 @@ function F.evaluateAll(isNewTick)
 				isFallingKnife = ft.isFallingKnife, isBottomRebound = ft.isBottomRebound, isChartLowBounce = ft.isChartLowBounce,
 				forecast1m = ft.forecast1m, forecast3m = ft.forecast3m, forecast5m = ft.forecast5m, forecast10m = ft.forecast10m,
 				projPrice1m = ft.projPrice1m, projPrice3m = ft.projPrice3m, projPrice5m = ft.projPrice5m, projPrice10m = ft.projPrice10m,
+				projLo5m = ft.projLo5m, projHi5m = ft.projHi5m, projLo10m = ft.projLo10m, projHi10m = ft.projHi10m,
 				range60Low = ft.range60Low, range60High = ft.range60High, snr5m = ft.snr5m,
-				regime = ft.regime, signalQuality = ft.signalQuality, qs = ft.qs,
+				regime = ft.regime, signalQuality = ft.signalQuality, qs = ft.qs, pasar2 = ft.pasar2, isV2 = ft.isV2,
 				entryRp = ft.entryRp, tpRp = ft.tpRp, forecastTag = ft.forecastTag,
 				direction = dir, action = act, confidence = conf, winrate = wr,
 				humanReason = F.makeHumanReason(a, curP, ft.dasar, ft.zScore, ft.rsi, ft.chg1t, act, ft.newsText),
@@ -2961,13 +3187,15 @@ function F.computePhysicsVerdict(id, acc, kpi)
 	local disk = tonumber(qI.diskonPct) or 0
 	local rPos = math.clamp(tonumber(qI.rangePos) or 0.5, 0, 1)
 	local span12Pct = lo12 > 0 and ((hi12 / lo12 - 1) * 100) or 0
-	local suasana = span12Pct < 2.5 and "Lesu" or (span12Pct < 6.0 and "Normal" or "Ramai")
+	local p2 = qI.pasar2 or F.getPasar2Context(id, ST.currentJam)
+	local suasana = p2.suaNama or (span12Pct < 1.0 and "Lesu" or (span12Pct < 3.0 and "Normal" or "Ramai"))
 	local hasBadNews = (qI.newsText and qI.newsText:sub(1, 1) == "-")
+	local luncurRisk = (disk >= 40.0) and ((qI.chg12h or 0) < -0.5 or p2.bias < -0.15 or p2.suaV <= 2)
 
-	-- Ruang cuan bersih setelah dipotong fee pulang-pergi 0.60%
+	-- Ruang cuan bersih NYATA (V2): diukur dari grafik 12J nyata (hi12) & proyeksi V2 terkalibrasi (TIDAK lagi berhalusinasi balik ke dasar lama!)
 	local upside12hNet = (price > 0 and hi12 > price) and ((hi12 / price - 1) * 100 - rtFeePct) or -rtFeePct
-	local ouPull10mNet = (tonumber(qI.forecast10m) or 0) - rtFeePct
-	local bestNetUpside = math.max(upside12hNet, ouPull10mNet)
+	local proj10mNet = (tonumber(qI.forecast10m) or 0) - rtFeePct
+	local bestNetUpside = qI.isV2 and math.max(upside12hNet, math.min(proj10mNet, upside12hNet + 1.2)) or math.max(upside12hNet, proj10mNet)
 
 	-- Cek Anti-Churning pasca-jual (memori sesi + riwayat akun agar kebal reload!)
 	local lastSellP = ST.lastSellPrice[id]
@@ -2986,54 +3214,53 @@ function F.computePhysicsVerdict(id, acc, kpi)
 			end
 		end
 	end
-	local churnBlocked = (lastSellP ~= nil) and (ticksSinceSell < 5) and (price > lastSellP * 0.982)
+	local churnBlocked = (lastSellP ~= nil) and (ticksSinceSell < 5) and (price > lastSellP * 0.988)
 
-	-- Evaluasi Hard Gates Fisika FLOP
+	-- Evaluasi Hard Gates FLOP V2 (PasarMesin2 + Pasar2: anti beli di tengah/pucuk, anti lawan katalis negatif!)
 	local rejectWhy = nil
-	local minDiskReq = tier == 3 and 5.5 or (tier == 2 and 4.5 or 12.0)
-	local diskPass = false
-	if tier == 3 then
-		diskPass = (disk >= 5.5) or (hasBadNews and disk >= 3.0) or (qI.isBottomRebound and disk >= 4.0)
-	elseif tier == 2 then
-		diskPass = (disk >= 4.5) or (hasBadNews and disk >= 3.0) or (qI.isBottomRebound and disk >= 3.5)
-	else
-		diskPass = (disk >= 12.0) and (qI.isBottomRebound == true)
-	end
-	local inBuyZone12h = (rPos <= 0.48) or (disk >= 18.0 and rPos <= 0.62) or (hasBadNews and rPos <= 0.55)
-	local alive12h = (span12Pct >= 1.0) or (disk >= 12.0) or hasBadNews
-	local braking = (qI.accel or 0) >= -0.15 or (qI.chg1t or 0) >= -0.45 or (qI.rsi or 50) <= 38 or qI.isBottomRebound
-	local idealEntry = math.min(price, lo12 + math.max(0, hi12 - lo12) * 0.35)
+	local maxRPos = (p2.suaV <= 2) and 0.34 or 0.42
+	if (p2.bonusScore or 0) >= 8 then maxRPos = 0.56 end
+	local inBuyZone12h = (rPos <= maxRPos)
+	local minSpanReq = (p2.suaV <= 2) and 1.25 or 0.95
+	local alive12h = (span12Pct >= minSpanReq) or ((p2.bonusScore or 0) >= 8)
+	local braking = (qI.accel or 0) >= -0.10 or (qI.chg1t or 0) >= -0.25 or (qI.rsi or 50) <= 36 or qI.isBottomRebound
+	local idealEntry = math.min(price, lo12 + math.max(0, hi12 - lo12) * 0.28)
+	local minUpsideReq = (p2.bonusScore or 0) >= 8 and 0.75 or 1.05
 
 	if meta.jenis == "Valas" then
 		rejectWhy = "Valas (spread 2.5%, bukan target auto-trade)"
+	elseif luncurRisk then
+		rejectWhy = ("RAWAN LUNCUR ULANG (%.1f%% di bawah dasar + tren/katalis lemah) — DILARANG BELI!"):format(disk)
+	elseif p2.blockReason then
+		rejectWhy = "Blokir Pasar2: " .. p2.blockReason
+	elseif p2.suaV == 1 and rPos > 0.18 then
+		rejectWhy = "Suasana PANIK — hanya boleh serok di dasar ekstrem (<=18%)"
 	elseif qI.isFallingKnife or qI.regime == "SHOCK_DOWN" then
 		rejectWhy = "Pisau jatuh / SHOCK_DOWN — tunggu rem dulu"
 	elseif churnBlocked then
-		rejectWhy = ("Pasca-jual (%d mnt lalu @%s) — tunggu <=%s"):format(ticksSinceSell, F.formatRp(lastSellP), F.formatRp(lastSellP * 0.982))
-	elseif not diskPass then
-		rejectWhy = ("Belum diskon cukup (%.1f%% < %.1f%% di bawah Normal %s)"):format(disk, minDiskReq, F.formatRp(dasar))
+		rejectWhy = ("Pasca-jual (%d mnt lalu @%s) — tunggu <=%s"):format(ticksSinceSell, F.formatRp(lastSellP), F.formatRp(lastSellP * 0.988))
 	elseif not inBuyZone12h then
-		rejectWhy = ("Pucuk 12J (posisi %.0f%% > 48%%) — tunggu turun <=%s"):format(rPos * 100, F.formatRp(idealEntry))
+		rejectWhy = ("Bukan zona bawah 12J (posisi %.0f%% > %.0f%%) — tunggu <=%s"):format(rPos * 100, maxRPos * 100, F.formatRp(idealEntry))
 	elseif not alive12h then
-		rejectWhy = ("Grafik 12J terlalu mati (span %.2f%% < 1.0%%)"):format(span12Pct)
-	elseif bestNetUpside < 1.2 then
-		rejectWhy = ("Cuan bersih %+.2f%% < +1.2%% setelah fee %.2f%%"):format(bestNetUpside, rtFeePct)
+		rejectWhy = ("Rentang 12J terlalu sempit (span %.2f%% < %.2f%%, suasana %s)"):format(span12Pct, minSpanReq, suasana)
+	elseif bestNetUpside < minUpsideReq then
+		rejectWhy = ("Ruang cuan 12J tipis (%+.2f%% < +%.2f%% setelah fee %.2f%%)"):format(bestNetUpside, minUpsideReq, rtFeePct)
 	elseif not braking then
-		rejectWhy = ("Masih meluncur turun (1t %+.1f%%) — tunggu pantul"):format(qI.chg1t or 0)
+		rejectWhy = ("Masih meluncur turun (1t %+.2f%%) — tunggu pantul"):format(qI.chg1t or 0)
 	end
 
-	-- Skor Fisika FLOP (0..100) dari 4 bukti matematis murni
-	local fDisk = math.clamp(disk / 20, 0, 1) * 35
-	local fBot  = math.clamp((0.65 - rPos) / 0.65, 0, 1) * 30
-	local fEdge = math.clamp(bestNetUpside / 6.0, 0, 1) * 20
+	-- Skor Fisika FLOP V2 (0..100): Posisi Bawah 12J (35) + Ruang Cuan Nyata (25) + Katalis Pasar2 (25) + Momentum (15)
+	local fBot  = math.clamp((0.60 - rPos) / 0.60, 0, 1) * 35
+	local fEdge = math.clamp(bestNetUpside / 3.5, 0, 1) * 25
+	local fCat  = math.clamp(12 + (p2.bias or 0) * 18 + (p2.bonusScore or 0) * 0.6, 0, 25)
 	local fMom  = (qI.isBottomRebound and 9 or 0)
-		+ (((qI.chg1t or 0) > 0.1 or (qI.rsi or 50) <= 38) and 4 or 0)
-		+ ((qI.zScore or 0) <= -1.2 and 2 or 0)
-	local physScore = math.clamp(math.floor(fDisk + fBot + fEdge + fMom + 0.5), 0, 100)
+		+ (((qI.chg1t or 0) > 0.05 or (qI.rsi or 50) <= 36) and 4 or 0)
+		+ ((qI.regime == "TRENDING_UP") and 2 or 0)
+	local physScore = math.clamp(math.floor(fBot + fEdge + fCat + fMom + 0.5), 0, 100)
 
-	local canBuy = (rejectWhy == nil) and (physScore >= 42)
-	if not rejectWhy and physScore < 42 then
-		rejectWhy = ("Skor Fisika lemah (%d/100 < 42)"):format(physScore)
+	local canBuy = (rejectWhy == nil) and (physScore >= 48)
+	if not rejectWhy and physScore < 48 then
+		rejectWhy = ("Skor V2 belum kuat (%d/100 < 48)"):format(physScore)
 	end
 
 	-- Alokasi % TERUKUR langsung dari Skor Fisika & Tier (bukan 68-85% asal-asalan!)
@@ -7754,8 +7981,10 @@ function F.drawChart(id, hist)
 	drawRefLine(meta.dasar, "Biru(Normal)", T.Cyan, 0.45)
 	drawRefLine(avgM, "Kuning(Modal)", T.Amber, 0.25)
 
-	-- 80% kiri = grafik historis 12 jam (49 titik = 15 mnt/titik); 20% kanan = proyeksi (+60d..+10m) di-clamp aman
-	local histW = w * 0.80
+	-- Sumbu X PROPORSIONAL 100% sesuai FlopApp (1 titik = 15 mnt game = 1 mnt asli):
+	-- 48 menit historis (49 titik) = 48/58 lebar (~82.8%), 10 menit proyeksi (+1m,+3m,+5m,+10m) = 10/58 lebar (~17.2%)!
+	local histW = w * (48 / 58)
+	local futW  = w - histW
 	local n = #hist
 	local chg12 = (hist[1] and hist[1] > 0) and ((hist[n] / hist[1] - 1) * 100) or 0
 	local lineCol = chg12 > 0.005 and T.Green or (chg12 < -0.005 and T.Red or T.Muted)
@@ -7773,27 +8002,36 @@ function F.drawChart(id, hist)
 	local curY = yOf(hist[n])
 	New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(histW, curY), Size = UDim2.fromOffset(7, 7), BackgroundColor3 = lineCol, BorderSizePixel = 0, Parent = UI.chartCanvas }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 
-	if p1m and p3m and p5m and p10m then
-		local goingUp = p10m >= hist[n]
-		local pCol = useAi and (goingUp and T.Cyan or T.Red) or (goingUp and T.Purple or T.Amber)
-		local pts = {
-			{ histW, curY },
-			{ w * 0.85, yClamp(p1m) },
-			{ w * 0.90, yClamp(p3m) },
-			{ w * 0.95, yClamp(p5m) },
-			{ w,        yClamp(p10m) },
-		}
+	-- Helper gambar polyline tipis
+	local function drawPoly(pts, col, thick, alpha)
 		for k = 2, #pts do
 			local x1, y1 = pts[k - 1][1], pts[k - 1][2]
 			local x2, y2 = pts[k][1], pts[k][2]
 			local dx, dy = x2 - x1, y2 - y1
 			New("Frame", {
-				BorderSizePixel = 0, BackgroundColor3 = pCol, BackgroundTransparency = 0.15, AnchorPoint = Vector2.new(0.5, 0.5),
+				BorderSizePixel = 0, BackgroundColor3 = col, BackgroundTransparency = alpha or 0.15, AnchorPoint = Vector2.new(0.5, 0.5),
 				Position = UDim2.fromOffset((x1 + x2) / 2, (y1 + y2) / 2),
-				Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy) + 1, 2),
+				Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy) + 1, thick or 2),
 				Rotation = math.deg(math.atan2(dy, dx)), Parent = UI.chartCanvas,
 			})
 		end
+	end
+
+	if p1m and p3m and p5m and p10m then
+		local goingUp = p10m >= hist[n]
+		local pCol = useAi and (goingUp and T.Cyan or T.Red) or (goingUp and T.Purple or T.Amber)
+		local x1m  = histW + futW * 0.10
+		local x3m  = histW + futW * 0.30
+		local x5m  = histW + futW * 0.50
+		local x10m = w
+		-- Gambar koridor probabilitas atas (+1.35 sigma) & bawah (-1.35 sigma) agar realistis terhadap noise PasarMesin2!
+		if info and info.projHi5m and info.projHi10m and info.projLo5m and info.projLo10m then
+			drawPoly({ { histW, curY }, { x1m, yClamp(info.range60High or p1m) }, { x5m, yClamp(info.projHi5m) }, { x10m, yClamp(info.projHi10m) } }, T.Green, 1.2, 0.45)
+			drawPoly({ { histW, curY }, { x1m, yClamp(info.range60Low or p1m) }, { x5m, yClamp(info.projLo5m) }, { x10m, yClamp(info.projLo10m) } }, T.Red, 1.2, 0.45)
+		end
+		-- Garis proyeksi tengah proporsional (+1m, +3m, +5m, +10m)
+		local pts = { { histW, curY }, { x1m, yClamp(p1m) }, { x3m, yClamp(p3m) }, { x5m, yClamp(p5m) }, { x10m, yClamp(p10m) } }
+		drawPoly(pts, pCol, 2.0, 0.12)
 		New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(w, pts[#pts][2]), Size = UDim2.fromOffset(6, 6), BackgroundColor3 = pCol, BorderSizePixel = 0, Parent = UI.chartCanvas }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 	end
 
@@ -7801,10 +8039,11 @@ function F.drawChart(id, hist)
 	if UI.chartLegLbl then
 		UI.chartLegLbl.Text = #legParts > 0 and table.concat(legParts, " • ") or "Biru=Normal • Kuning=Modal"
 	end
+	local rng10Txt = (info and info.projLo10m and info.projHi10m) and (" (%s..%s)"):format(F.formatRp(info.projLo10m), F.formatRp(info.projHi10m)) or ""
 	local fcTxt = (p1m and p5m and p10m)
-		and (" • %s+60d %s | +5m %s | +10m %s"):format(useAi and "AI " or "", F.formatRp(p1m), F.formatRp(p5m), F.formatRp(p10m))
+		and (" • %s+1m %s | +5m %s | +10m %s%s"):format(useAi and "AI " or "", F.formatRp(p1m), F.formatRp(p5m), F.formatRp(p10m), rng10Txt)
 		or ""
-	UI.chartLoLbl.Text = ("12j (%d titik)%s"):format(n, fcTxt)
+	UI.chartLoLbl.Text = ("12j (%d titik=15m)%s"):format(n, fcTxt)
 end
 
 function F.refreshDetail()
@@ -7843,7 +8082,8 @@ function F.refreshDetail()
 	local regTag = (info.regime or "CHOP") .. " • " .. (info.signalQuality or "-")
 	UI.rekomBadge.Text = ("%s (%d%%) [%s]%s • Hermes:%d"):format(tag, fwdConf, regTag, hrBadge, lCnt)
 	UI.rekomBadge.TextColor3 = (fwd == "NAIK" or info.isBottomRebound) and T.Green or ((fwd == "DROP" or info.isFallingKnife) and T.Red or T.Amber)
-	UI.humanInfoLbl.Text = info.humanReason .. " | Pasar: " .. tostring(ST.marketBreadth.regime or "-")
+	local p2Sum = (info.pasar2 and info.pasar2.summary) and (" • " .. info.pasar2.summary) or ""
+	UI.humanInfoLbl.Text = info.humanReason .. p2Sum
 
 	local aiV = ST.aiVerdictById[ST.selectedAsset]
 	local pv = F.computePhysicsVerdict(ST.selectedAsset, acc)
@@ -8717,6 +8957,37 @@ task.spawn(function()
 				end
 				ST.conns[#ST.conns + 1] = u.Changed:Connect(paintDompet)
 				paintDompet()
+			end
+		end)
+	end)
+
+	-- Listener FLOP V2 (Pasar2): FlopKabar, FlopAgenda, FlopSuasana + RemoteEvent FlopKabar
+	for _, attrV2 in ipairs({ "FlopKabar", "FlopAgenda", "FlopSuasana" }) do
+		ST.conns[#ST.conns + 1] = S.ReplicatedStorage:GetAttributeChangedSignal(attrV2):Connect(function()
+			pcall(function()
+				F.readMarketSnapshot(); F.evaluateAll(false)
+				if ST.alive then F.refreshAllUI(false) end
+			end)
+		end)
+	end
+	task.spawn(function()
+		pcall(function()
+			local rem = S.ReplicatedStorage:WaitForChild("Remotes", 10)
+			local kRem = rem and rem:WaitForChild("FlopKabar", 15)
+			if kRem and kRem:IsA("RemoteEvent") and ST.alive then
+				ST.FlopKabarRemote = kRem
+				ST.conns[#ST.conns + 1] = kRem.OnClientEvent:Connect(function(kabarItem)
+					if not ST.alive or type(kabarItem) ~= "table" then return end
+					pcall(function()
+						ST.rawKabarCache = nil
+						F.readMarketSnapshot(); F.evaluateAll(false)
+						local jdl = pickIndoText(kabarItem.judul)
+						local pv = tonumber(kabarItem.p) or 0
+						local tag = kabarItem.id and (tostring(kabarItem.id) .. " ") or ""
+						F.pushLog(("KABAR V2: %s%s (%+.1f%%)"):format(tag, jdl ~= "" and jdl or tostring(kabarItem.j or "info"), pv))
+						if ST.alive then F.refreshAllUI(false) end
+					end)
+				end)
 			end
 		end)
 	end)
