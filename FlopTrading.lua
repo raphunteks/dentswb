@@ -1343,7 +1343,9 @@ function F.pushWebSnapshot()
 			signal = (fwd == "NAIK" or fwd == "DROP") and fwd or "HOLD",
 			regime = (info and info.regime) or "CHOP",
 			signalQuality = (aiV and aiV.signalQuality) or (info and info.signalQuality) or "SEDANG",
-			probUp60 = (aiV and aiV.probUp60) or (info and info.probUp60) or 50,
+			probUp60 = (aiV and aiV.probUp60) or (info and info.probUp1m) or 50,
+			probUp5m = (info and info.probUp5m) or 50,
+			probUp10m = (info and info.probUp10m) or 50,
 			proj1m = (aiV and aiV.price60s) or (info and info.projPrice1m) or 0,
 			proj3m = (aiV and aiV.price3m) or (info and info.projPrice3m) or 0,
 			proj5m = (aiV and aiV.price5m) or (info and info.projPrice5m) or 0,
@@ -1411,7 +1413,7 @@ function F.pushWebSnapshot()
 		bot = {
 			autoTrade = C.autoTrade, paperTrade = C.paperTrade, noSellAtLoss = C.noSellAtLoss,
 			stylePreset = C.stylePreset, sisaDetik = F.getSisaDetik(), currentJam = ST.currentJam,
-			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v7.3",
+			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v7.5",
 		},
 		holdings = holdings, market = market, history = history, news = news, sultanBoard = sultan,
 		hermes = {
@@ -1905,7 +1907,7 @@ function F.getPasar2Context(id, jam)
 	local bonusScore = 0
 	local blockReason = nil
 	local notes = {}
-	local agendaNote = nil
+	local agendaNote, agendaRem, agendaF = nil, nil, nil
 	local suaV, suaNama = 3, "Normal"
 
 	-- 1. Suasana Pasar & Kondisi Dunia (RS.FlopSuasana)
@@ -1942,7 +1944,8 @@ function F.getPasar2Context(id, jam)
 			if rem >= -2 and rem <= 150 then
 				local f = tonumber(ag.f) or 2
 				local fLbl = f == 1 and "Bagus" or (f == 3 and "Jelek" or "Biasa")
-				agendaNote = ("Agenda %s (%dm lagi • Ramalan: %s)"):format(id, math.max(0, rem), fLbl)
+				agendaRem = math.max(0, rem); agendaF = f
+				agendaNote = ("Agenda %s (%dm lagi • Ramalan: %s)"):format(id, agendaRem, fLbl)
 				table.insert(notes, agendaNote)
 				if f == 1 and rem >= 2 and rem <= 75 then
 					bias += 0.35; bonusScore += 10
@@ -2025,7 +2028,7 @@ function F.getPasar2Context(id, jam)
 		bias = math.clamp(bias, -1, 1),
 		bonusScore = bonusScore,
 		blockReason = blockReason,
-		agendaNote = agendaNote,
+		agendaNote = agendaNote, agendaRem = agendaRem, agendaF = agendaF,
 		summary = ("Suasana: %s%s"):format(suaNama, #notes > 0 and (" • " .. table.concat(notes, " | ", 1, math.min(2, #notes))) or ""),
 	}
 end
@@ -2268,50 +2271,59 @@ function F.extractFeatures(id, hist, endIdx, jam, mem)
 		regime = "MEAN_REVERT"
 	end
 
-	-- Proyeksi Matematis Konsisten v7.3 (PasarMesin2 + Pasar2):
-	-- Peluruhan eksponensial mulus (ANTI-balik arah aneh di +5m->+10m!), mean-reversion dikecilkan saat tren/katalis searah, + auto-kalibrasi live!
+	-- Proyeksi Ke Depan Resmi v7.5 (Rumus PasarData V2 skala //60 + Sektor Cross-Market + Agenda Shock + Probabilitas Normal):
+	-- Bukti regresi 19 aset nyata: RealVol / PasarData.vol ≈ 0.046 (Lesu), ~0.062 (Normal), ~0.085 (Ramai/Panik); tarik_tick = tarik / 60!
+	local suaVolMult = ({ [1] = 0.088, [2] = 0.046, [3] = 0.062, [4] = 0.082 })[p2.suaV or 3] or 0.062
+	local modelVolV2 = vol * suaVolMult
+	if isV2 then
+		effVol = math.max(qs.realVol * 0.65 + modelVolV2 * 0.35, 0.00045)
+	end
+	local ouV2PerTick = isV2 and (-(tarik / 60) * xLog) or 0
 	local trendActive = (qs.acf1 > 0.04) or (math.abs(chg5t) >= trendTh * 0.55) or (math.abs(chg1t) >= effVol * 100 * 0.85)
 	local localSlope = trendActive
 		and math.clamp(qs.avgRet5 * 0.55 + (chg1t / 100) * 0.25, -effVol * 1.05, effVol * 1.05) or 0
+	local secRaw = (isV2 and endIdx == #hist and meta.jenis ~= "Valas" and ST.marketBreadth and ST.marketBreadth.sectors)
+		and tonumber(ST.marketBreadth.sectors[meta.jenis]) or 0
+	local secDrift = math.clamp((secRaw / 300) * 0.25, -effVol * 0.45, effVol * 0.45)
 	local catDrift = isV2 and (p2.bias * effVol * 0.85) or 0
 	local liveBias = (ST.liveVal and tonumber(ST.liveVal.biasLog)) or 0
 	liveBias = math.clamp(liveBias, -effVol * 0.35, effVol * 0.35)
-	local dynAnchor = (qs.ema20 and qs.ema20 > 0) and qs.ema20 or ((hi12 + lo12) * 0.5)
-	local logVsAnchor = math.log(math.max(1e-6, price) / math.max(1e-6, dynAnchor))
-	-- Jangan tarik paksa kembali ke EMA20 ketika aset sedang dalam tren kuat atau ditekan katalis Pasar2!
-	local revWeight = 0.26
-	if regime == "TRENDING_DOWN" or regime == "SHOCK_DOWN" or (p2.bias or 0) <= -0.25 then
-		revWeight = 0.05
-	elseif regime == "TRENDING_UP" or regime == "SHOCK_UP" or (p2.bias or 0) >= 0.25 then
-		revWeight = 0.07
-	end
-	local stepDrift = localSlope + catDrift + liveBias
+	local stepDrift = localSlope + secDrift + catDrift + liveBias
+	local agRemV2 = (isV2 and p2.agendaRem and p2.agendaRem >= 1 and p2.agendaRem <= 10) and p2.agendaRem or nil
+	local agShiftV2 = agRemV2 and (p2.agendaF == 1 and (effVol * 1.15) or (p2.agendaF == 3 and (-effVol * 1.35) or 0)) or 0
 	local function projK(k)
-		local pK
+		local pK, totLog
+		local sigK = math.max(1e-5, effVol * math.sqrt(k))
 		if isV2 then
-			-- Geometric decay sum (1 - 0.86^k)/(1 - 0.86): mulus & monoton dari k=1 hingga k=10!
+			local agHit = agRemV2 and (k >= agRemV2)
+			if agHit then
+				sigK = math.sqrt(sigK * sigK + (effVol * 0.85) ^ 2)
+			end
+			-- Tarikan OU resmi PasarData skala //60 + peluruhan eksponensial mulus tren/sektor/katalis + lonjakan Agenda (100% konsisten!)
 			local decaySum = (1 - (0.86 ^ k)) / 0.14
-			local revStep = -logVsAnchor * (1 - (0.94 ^ k)) * revWeight
-			local drStep = stepDrift * decaySum * 0.55
-			local maxMove = math.clamp(effVol * math.sqrt(k) * 1.55, 0.002, 0.065)
-			local totLog = math.clamp(revStep + drStep, -maxMove, maxMove)
+			local rawLog = ouV2PerTick * k + stepDrift * decaySum * 0.55 + (agHit and agShiftV2 or 0)
+			local maxMove = math.clamp(sigK * 1.55, 0.002, 0.065)
+			totLog = math.clamp(rawLog, -maxMove, maxMove)
 			pK = price * math.exp(totLog)
 		else
 			local ouLog = xLog * ((1 - tarik) ^ k)
 			pK = dasar * math.exp(ouLog + localSlope * math.min(k, 4) * 0.55)
+			totLog = math.log(math.max(1e-6, pK) / math.max(1e-6, price))
 		end
-		return pK, price > 0 and ((pK / price - 1) * 100) or 0
+		-- Probabilitas normal analitik P(Naik) = Phi(totLog / sigK)
+		local pUpPct = math.clamp(math.floor(sigmoid(1.702 * (totLog / sigK)) * 100 + 0.5), 10, 90)
+		return pK, price > 0 and ((pK / price - 1) * 100) or 0, pUpPct, sigK
 	end
-	local projP1, fc1m = projK(1)
-	local projP3, fc3m = projK(3)
-	local projP5, fc5m = projK(5)
-	local projP10, fc10m = projK(10)
-	local range60Low  = math.max(0.01, projP1  * math.exp(-effVol * 1.35))
-	local range60High = projP1  * math.exp(effVol * 1.35)
-	local projLo5m    = math.max(0.01, projP5  * math.exp(-effVol * math.sqrt(5) * 1.35))
-	local projHi5m    = projP5  * math.exp(effVol * math.sqrt(5) * 1.35)
-	local projLo10m   = math.max(0.01, projP10 * math.exp(-effVol * math.sqrt(10) * 1.40))
-	local projHi10m   = projP10 * math.exp(effVol * math.sqrt(10) * 1.40)
+	local projP1,  fc1m,  pUp1m,  sig1  = projK(1)
+	local projP3,  fc3m,  _,      _     = projK(3)
+	local projP5,  fc5m,  pUp5m,  sig5  = projK(5)
+	local projP10, fc10m, pUp10m, sig10 = projK(10)
+	local range60Low  = math.max(0.01, projP1  * math.exp(-sig1 * 1.35))
+	local range60High = projP1  * math.exp(sig1 * 1.35)
+	local projLo5m    = math.max(0.01, projP5  * math.exp(-sig5 * 1.35))
+	local projHi5m    = projP5  * math.exp(sig5 * 1.35)
+	local projLo10m   = math.max(0.01, projP10 * math.exp(-sig10 * 1.40))
+	local projHi10m   = projP10 * math.exp(sig10 * 1.40)
 	local snr5m = math.abs(fc5m) / math.max(0.15, effVol * 100 * math.sqrt(5) * 0.65)
 	local signalQuality = "NOISE_SKIP"
 	if isBottomRebound or math.abs(p2.bias) >= 0.30 or snr5m >= 0.75 or regime == "TRENDING_UP" or regime == "SHOCK_DOWN" then
@@ -2341,6 +2353,7 @@ function F.extractFeatures(id, hist, endIdx, jam, mem)
 		forecast1m = fc1m, forecast3m = fc3m, forecast5m = fc5m, forecast10m = fc10m,
 		projPrice1m = projP1, projPrice3m = projP3, projPrice5m = projP5, projPrice10m = projP10,
 		projLo5m = projLo5m, projHi5m = projHi5m, projLo10m = projLo10m, projHi10m = projHi10m,
+		probUp1m = pUp1m, probUp5m = pUp5m, probUp10m = pUp10m,
 		range60Low = range60Low, range60High = range60High, snr5m = snr5m,
 		regime = regime, signalQuality = signalQuality, qs = qs, pasar2 = p2, isV2 = isV2,
 		entryRp = entryRp, tpRp = tpRp, forecastTag = fcTag,
@@ -2473,6 +2486,7 @@ function F.evaluateAll(isNewTick)
 				forecast1m = ft.forecast1m, forecast3m = ft.forecast3m, forecast5m = ft.forecast5m, forecast10m = ft.forecast10m,
 				projPrice1m = ft.projPrice1m, projPrice3m = ft.projPrice3m, projPrice5m = ft.projPrice5m, projPrice10m = ft.projPrice10m,
 				projLo5m = ft.projLo5m, projHi5m = ft.projHi5m, projLo10m = ft.projLo10m, projHi10m = ft.projHi10m,
+				probUp1m = ft.probUp1m, probUp5m = ft.probUp5m, probUp10m = ft.probUp10m,
 				range60Low = ft.range60Low, range60High = ft.range60High, snr5m = ft.snr5m,
 				regime = ft.regime, signalQuality = ft.signalQuality, qs = ft.qs, pasar2 = ft.pasar2, isV2 = ft.isV2,
 				entryRp = ft.entryRp, tpRp = ft.tpRp, forecastTag = ft.forecastTag,
@@ -2906,11 +2920,11 @@ function F.buildSignalPackage(assetId)
 	local conf = useAi and aiV.confidence or info.confidence
 	local reg  = useAi and aiV.regime or (info.regime or "RANDOM_CHOP")
 	local qual = useAi and aiV.signalQuality or (info.signalQuality or "SEDANG")
-	local prob = useAi and aiV.probUp60 or math.clamp(math.floor(50 + pct60 * 10), 20, 80)
+	local prob = useAi and aiV.probUp60 or (info.probUp1m or math.clamp(math.floor(50 + pct60 * 10), 20, 80))
 	local entP = useAi and aiV.entryRp or (info.entryRp or curP)
 	local tpP  = useAi and aiV.tpRp or (info.tpRp or p10m)
 	local why  = useAi and aiV.reason or info.humanReason
-	local srcTag = useAi and ("AI 9Router (" .. (aiV.model or "AI") .. ")") or "Quant Telemetry FLOP"
+	local srcTag = useAi and ("AI 9Router (" .. (aiV.model or "AI") .. ")") or "Quant Telemetry FLOP V2"
 	local hrPct, hrN = F.getAi60sHitRate()
 	local b = ST.hermesBrain
 	local rngPct = (b and (b.rangeTotal or 0) > 0) and ((b.rangeHits / b.rangeTotal) * 100) or nil
@@ -2918,11 +2932,11 @@ function F.buildSignalPackage(assetId)
 	local riskLbl = info.sifat == "liar" and "HIGH RISK" or (info.sifat == "sedang" and "MEDIUM RISK" or "LOW RISK")
 
 	local clipText = table.concat({
-		("SINYAL FLOP v5.3 — %s (%s | %s)"):format(info.id, info.nama, riskLbl),
+		("SINYAL FLOP v7.5 — %s (%s | %s)"):format(info.id, info.nama, riskLbl),
 		("Aksi: %s (%d%%) | Kualitas: %s | Rezim: %s"):format(act == "BUY" and "BELI/NAIK" or (act == "SELL" and "JUAL/DROP" or "TAHAN"), conf, qual, reg),
 		("Harga Sekarang: %s (Normal: %s) | Pasar: %s"):format(F.formatRp(curP), F.formatRp(info.dasar), tostring(ST.marketBreadth.regime or "-")),
-		("Prediksi 60d: %s -> %s (%+.1f%%) | Koridor: %s - %s | Prob Naik: %d%%"):format(d60, F.formatRp(p60), pct60, F.formatRp(rLo), F.formatRp(rHi), prob),
-		("Proyeksi Harga: +3m %s | +5m %s (%+.1f%%) | +10m %s (%+.1f%%)"):format(F.formatRp(p3m), F.formatRp(p5m), pct5m, F.formatRp(p10m), pct10),
+		("Prediksi 60d: %s -> %s (%+.2f%%) | Koridor: %s - %s | Prob Naik: %d%%"):format(d60, F.formatRp(p60), pct60, F.formatRp(rLo), F.formatRp(rHi), prob),
+		("Proyeksi Harga: +3m %s | +5m %s (%+.2f%% | Naik %d%%) | +10m %s (%+.2f%% | Naik %d%%)"):format(F.formatRp(p3m), F.formatRp(p5m), pct5m, info.probUp5m or 50, F.formatRp(p10m), pct10, info.probUp10m or 50),
 		("Zona Beli: %s | Target Jual (TP): %s"):format(F.formatRp(entP), F.formatRp(tpP)),
 		("Akurasi 60d: %s | Sumber: %s | Alasan: %s"):format(hrStr, srcTag, why),
 	}, "\n")
@@ -6530,7 +6544,7 @@ function F.buildMarketPage(pMarket)
 	local posGrid = New("Frame", { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.4, BorderSizePixel = 0, Parent = detScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }) })
 	UI.posLbl = New("TextLabel", { Position = UDim2.fromOffset(8, 2), Size = UDim2.new(1, -16, 1, -4), BackgroundTransparency = 1, Font = Enum.Font.GothamSemibold, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "Punya kamu: -", Parent = posGrid })
 
-	local aiBox = New("Frame", { LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 136), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.14, BorderSizePixel = 0, Parent = detScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 10) }), New("UIStroke", { Thickness = 1, Color = T.Cyan, Transparency = 0.6 }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+	local aiBox = New("Frame", { LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 148), BackgroundColor3 = T.CodeBg, BackgroundTransparency = 0.14, BorderSizePixel = 0, Parent = detScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 10) }), New("UIStroke", { Thickness = 1, Color = T.Cyan, Transparency = 0.6 }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
 	UI.rekomBadge   = New("TextLabel", { Size = UDim2.new(1, 0, 0, 15), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "REKOMENDASI: MEMUAT...", Parent = aiBox })
 	UI.humanInfoLbl = New("TextLabel", { Position = UDim2.fromOffset(0, 17), Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Text, Text = "-", Parent = aiBox })
 	UI.aiVerdictLbl = New("TextLabel", { Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, 0, 1, -42), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Cyan, Text = "Klik 'Analisa Fisika FLOP' (0ms murni pasar) atau 'Tanya AI 9Router'.", Parent = aiBox })
@@ -8197,6 +8211,12 @@ function F.drawChart(id, hist)
 		drawPoly(pts, pCol, 2.2, 0.08)
 		New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x5m, pts[4][2]), Size = UDim2.fromOffset(4, 4), BackgroundColor3 = pCol, BorderSizePixel = 0, Parent = UI.chartCanvas }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 		New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x10m, pts[5][2]), Size = UDim2.fromOffset(6, 6), BackgroundColor3 = pCol, BorderSizePixel = 0, Parent = UI.chartCanvas }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+		-- Penanda vertikal emas jika ada Agenda FlopAgenda yang keluar dalam 1..10 menit ke depan!
+		local agRem = info and info.pasar2 and tonumber(info.pasar2.agendaRem)
+		if agRem and agRem >= 1 and agRem <= 10 then
+			local agX = histW + futW * (agRem / 10)
+			New("Frame", { BorderSizePixel = 0, BackgroundColor3 = T.Amber, BackgroundTransparency = 0.25, Position = UDim2.fromOffset(agX, 0), Size = UDim2.new(0, 1.5, 1, 0), Parent = UI.chartCanvas })
+		end
 	end
 
 	UI.chartHiLbl.Text = "Tertinggi: " .. F.formatRp(hi12) .. " | Terendah: " .. F.formatRp(lo12)
@@ -8204,8 +8224,9 @@ function F.drawChart(id, hist)
 		UI.chartLegLbl.Text = #legParts > 0 and table.concat(legParts, " • ") or "Biru=Normal • Kuning=Modal"
 	end
 	local rng10Txt = (info and info.projLo10m and info.projHi10m) and (" (%s..%s)"):format(F.formatRp(info.projLo10m), F.formatRp(info.projHi10m)) or ""
+	local pUpTxt = (info and info.probUp10m) and (" • Naik %d%%"):format(info.probUp10m) or ""
 	local fcTxt = (p1m and p5m and p10m)
-		and (" • %s+1m %s | +5m %s | +10m %s%s"):format(useAi and "AI " or "", F.formatRp(p1m), F.formatRp(p5m), F.formatRp(p10m), rng10Txt)
+		and (" • %s+1m %s | +5m %s | +10m %s%s%s"):format(useAi and "AI " or "", F.formatRp(p1m), F.formatRp(p5m), F.formatRp(p10m), rng10Txt, pUpTxt)
 		or ""
 	UI.chartLoLbl.Text = ("12j (%d titik=15m)%s"):format(n, fcTxt)
 end
@@ -8267,12 +8288,19 @@ function F.refreshDetail()
 	elseif pv then
 		local actTxt = pv.canBuy and ("BELI %d%% (%s)"):format(pv.allocPct, F.formatRp(pv.estOrderRp)) or (pv.action .. " (0%)")
 		local valTxt = F.getLiveValSummary(ST.selectedAsset)
+		local agTag = (info.pasar2 and info.pasar2.agendaRem and info.pasar2.agendaRem <= 10)
+			and (" • Agenda %dm(%s)"):format(info.pasar2.agendaRem, info.pasar2.agendaF == 1 and "Bagus" or (info.pasar2.agendaF == 3 and "Jelek" or "Biasa")) or ""
+		local fcLine = ("Prediksi V2: +1m %s (%+.2f%% | Naik %d%%) • +5m %s (%+.2f%% | Naik %d%%) • +10m %s (%+.2f%% | Naik %d%%)%s"):format(
+			F.formatRp(info.projPrice1m or info.price), info.forecast1m or 0, info.probUp1m or 50,
+			F.formatRp(info.projPrice5m or info.price), info.forecast5m or 0, info.probUp5m or 50,
+			F.formatRp(info.projPrice10m or info.price), info.forecast10m or 0, info.probUp10m or 50, agTag
+		)
 		local line4 = pv.posNote ~= "" and (pv.posNote .. (valTxt and (" • " .. valTxt) or "")) or (valTxt or "Klik 'Analisa Fisika FLOP' untuk audit lengkap + Top 3 Pasar (0ms, non-AI).")
-		UI.aiVerdictLbl.Text = ("FISIKA FLOP [%s | Skor %d/100] -> %s • Suasana %s (Span %.1f%%)\n%s\nEntry <=%s | TP Cepat %s | TP Normal %s | +10m %s (Net %+.2f%%)\n%s"):format(
+		UI.aiVerdictLbl.Text = ("FISIKA FLOP [%s | Skor %d/100] -> %s • Suasana %s (Span %.1f%%)\n%s\n%s\nEntry <=%s | TP Cepat %s | TP Normal %s (Net %+.2f%%)\n%s"):format(
 			pv.tierTag, pv.physScore, actTxt, pv.suasana, pv.span12Pct,
-			pv.why,
+			fcLine, pv.why,
 			F.formatRp(pv.idealEntry), F.formatRp(pv.tpFast), F.formatRp(pv.tpNormal),
-			F.formatRp(info.projPrice10m or info.price), pv.bestNetUpside, line4
+			pv.bestNetUpside, line4
 		)
 		UI.aiVerdictLbl.TextColor3 = pv.canBuy and T.Green or (pv.rPos >= 0.82 and T.Amber or T.Cyan)
 	else
@@ -8512,10 +8540,10 @@ function F.renderMarketTab(acc)
 				p.subLbl.Text = ("12J: %+.2f%% • %s"):format(c12, disk >= 1 and ("Diskon " .. string.format("%.0f%%", disk)) or (F.isBreakoutValid(info) and "Breakout!" or "Normal"))
 				p.subLbl.TextColor3 = c12 > 0.005 and T.Green or (c12 < -0.005 and T.Red or T.Muted)
 			end
-			local fwd = F.predictForward(a.id)
+			local fwd, fwdConf = F.predictForward(a.id)
 			local sigTxt = fwd == "NAIK" and "NAIK" or (fwd == "DROP" and "DROP" or "HOLD")
 			p.sigLbl.BackgroundColor3 = fwd == "NAIK" and T.Green or (fwd == "DROP" and T.Red or T.Amber)
-			p.sigLbl.Text = ("%s %d%%"):format(sigTxt, info and info.confidence or 50)
+			p.sigLbl.Text = ("%s %d%%"):format(sigTxt, fwdConf or (info and info.probUp10m) or 50)
 		end
 	end
 	F.refreshDetail()
