@@ -1,5 +1,5 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v7.0 — AXAHUB ALL-IN-ONE WEB NAVBAR + BLUE-CYAN LIGHT/DARK THEME)
+--  FlopTradingAI_Standalone.lua (v7.5 — AXAHUB ALL-IN-ONE WEB NAVBAR + PASARDATA V2 +1m/+5m/+10m + BLUE-CYAN LIGHT/DARK)
 --  Modern Website-Style 12-Tab + Sub-Tab Terminal (Blue-Cyan Soft Dark & Soft Light + Font Selector)
 --  + 12 Tab Lengkap & 100% Sinkron Dump Resmi:
 --    FLOP (Pasar/Auto-Trade/Dompet) | NGAMEN | BADUT | SEMIR | AMPLOP | KARIER | MISI | RONGSOK
@@ -7976,7 +7976,7 @@ function F.buildUI()
 
 	-- Header Website-Style + 1-Klik Theme Toggle (DARK / LIGHT Blue-Cyan)
 	local header = New("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = T.Glass, BackgroundTransparency = 0.14, BorderSizePixel = 0, Parent = UI.mainWin })
-	New("TextLabel", { Position = UDim2.fromOffset(14, 3), Size = UDim2.fromOffset(210, 18), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "AXAHUB v7.0 TERMINAL", Parent = header })
+	New("TextLabel", { Position = UDim2.fromOffset(14, 3), Size = UDim2.fromOffset(210, 18), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "AXAHUB v7.5 TERMINAL", Parent = header })
 	UI.paperBadge = New("TextLabel", { Position = UDim2.fromOffset(222, 4), Size = UDim2.fromOffset(92, 16), BackgroundColor3 = T.Amber, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = "MODE LATIHAN", Visible = C.paperTrade, Parent = header }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 	UI.subTitleLbl = New("TextLabel", { Position = UDim2.fromOffset(14, 21), Size = UDim2.fromOffset(390, 14), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Harga baru 60d • Bot: MATI", Parent = header })
 	local tickBg = New("Frame", { Position = UDim2.new(0, 0, 1, -2), Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, ZIndex = 5, Parent = header })
@@ -8790,7 +8790,7 @@ function F.bindActions()
 			local sig, err = F.buildSignalPackage(ST.selectedAsset)
 			if not sig then F.notify("Sinyal Discord", tostring(err), 3); return end
 			local col = sig.act == "BUY" and 3066993 or (sig.act == "SELL" and 15158332 or 16766720)
-			local ok, msg = F.sendDiscord(("SINYAL FLOP v5.5 — %s (%s)"):format(sig.id, sig.riskLbl), ("**%s** (%d%%) • Kualitas: **%s** • Rezim: **%s**\nSumber: %s\n%s"):format(sig.act == "BUY" and "BELI / NAIK" or (sig.act == "SELL" and "JUAL / DROP" or "TAHAN"), sig.conf, sig.qual or "-", sig.regime or "-", sig.srcTag, sig.why), col, {
+			local ok, msg = F.sendDiscord(("SINYAL FLOP v7.5 — %s (%s)"):format(sig.id, sig.riskLbl), ("**%s** (%d%%) • Kualitas: **%s** • Rezim: **%s**\nSumber: %s\n%s"):format(sig.act == "BUY" and "BELI / NAIK" or (sig.act == "SELL" and "JUAL / DROP" or "TAHAN"), sig.conf, sig.qual or "-", sig.regime or "-", sig.srcTag, sig.why), col, {
 				{ name = "Harga Sekarang", value = F.formatRp(sig.curP), inline = true },
 				{ name = "Prediksi 60d (Prob " .. tostring(sig.prob or 50) .. "%)", value = ("%s -> **%s** (%+.1f%%)\nKoridor: %s - %s"):format(sig.d60, F.formatRp(sig.p60), sig.pct60, F.formatRp(sig.rLo or sig.p60), F.formatRp(sig.rHi or sig.p60)), inline = true },
 				{ name = "Akurasi 60d", value = sig.hrStr, inline = true },
@@ -9023,9 +9023,9 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] AXAHUB v7.0 Terminal (12 Tab Web Navbar + Tema Dark/Light Blue-Cyan + Font + 9 Auto Engine) loaded!")
-F.pushLog("AXAHUB v7.0 aktif — 12 Tab Web Navbar, Tema Dark/Light Blue-Cyan, 6 Font & 9 Engine siap!")
-F.notify("AXAHUB v7.0 Terminal", "Aktif! 12 Tab Web Navbar + Tema Dark/Light Blue-Cyan + 6 Font + Semua Auto siap.", 4)
+print("[FlopAI] AXAHUB v7.5 Terminal (12 Tab Web Navbar + PasarData V2 +1m/+5m/+10m + Tema Dark/Light Blue-Cyan + 9 Auto Engine) loaded!")
+F.pushLog("AXAHUB v7.5 aktif — Prediksi PasarData V2 +1m/+5m/+10m, Sector Drift, Agenda Shock & 9 Engine siap!")
+F.notify("AXAHUB v7.5 Terminal", "Aktif! PasarData V2 +1m/+5m/+10m + Tema Dark/Light Blue-Cyan + Semua Auto siap.", 4)
 
 -- Timer 60d + Dispatcher 9 Engine berbasis RunService.Heartbeat (anti-beku, 0 Tween, otomatis putus saat close)
 do
