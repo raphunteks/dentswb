@@ -1,10 +1,9 @@
 --==========================================================
---  FlopTradingAI_Standalone.lua (v6.3 — PURE FLOP PHYSICS + 100% SYNCED AUTO NGAMEN)
+--  FlopTradingAI_Standalone.lua (v6.4 — PURE FLOP PHYSICS + AUTO NGAMEN PLAYLIST & PAPAN SKOR)
 --  Glassmorphism FLOP Trading Terminal (5 Tab: Pasar, Auto-Trade, Auto Ngamen, Dompet, Pengaturan)
---  + 100% Synced Auto Ngamen v6.3 (Audit Resmi NgamenOsuUI + NgamenOsuData + NgamenUI + PengamenData):
---    Mode Perfect (SS) mengaktifkan engine auto-play native NgamenOsuUI (Tap + Slider bitstring + Spinner)
---    + Mode Natural Pro memakai fungsi ketuk() & touch-tracker native + Classic NgamenGui beat-sync presisi
---    (workspace:GetServerTimeNow() % jedaSasaran) + Auto Mulai / Auto Replay lagu otomatis!
+--  + Auto Ngamen v6.4 (Playlist Lagu, Papan Skor Top 10 Tiap Lagu, Akurasi Custom 34-100%, Anti-Hide UI):
+--    Playlist multi-lagu (Urut/Loop) + Papan Skor real-time Peringkat.Lagu / PeringkatMusim.Lagu + Rekor & gap #1/#10
+--    + Custom % Akurasi Timing (Quick 100% Native SS & 92% Pro + Input Manual) + Anti-Hide UI (whitelist matikanHud)
 --  + Pure FLOP Physics Audit & Edge Sizing v6.0: Tombol "Analisa Fisika FLOP" instan (0ms,
 --    non-AI) sejajar Tanya AI 9Router + Alokasi % terukur dari Skor Fisika FLOP (0..100)
 --    + Fee Pulang-Pergi 0.6% (0.3% beli + 0.3% jual) + Anti-Churn Pasca-Jual + Cap Ekuitas Ketat
@@ -113,11 +112,16 @@ local C = {
 	autoTopUp         = false,         -- Auto-TopUp dari dompet (ON/OFF)
 	autoTopUpAmountRp = 500000000000,  -- 500M (bisa diubah sesuai dompet)
 
-	-- Auto Ngamen (Osu Rhythm v6.3 Native Sync + Classic NgamenGui Beat-Sync)
-	autoNgamen        = false,         -- Aktifkan Auto Ngamen (Osu Tap/Slider/Spinner + Classic Genjreng)
-	ngamenMode        = "perfect",     -- "perfect" (Native SS 100% PAS) | "natural" (92% PAS / 8% OKE)
-	ngamenSlider      = true,          -- Auto-track Slider (bitstring penuh) & Spinner (putaran bonus)
-	autoNgamenGuiTap  = true,          -- Auto-Mulai ngamen, Auto-Replay lagu Osu, & Classic Genjreng beat-sync
+	-- Auto Ngamen (Osu Rhythm v6.4 Native Sync + Playlist + Papan Skor + Custom Accuracy + Anti-Hide UI)
+	autoNgamen         = false,         -- Aktifkan Auto Ngamen (Osu Tap/Slider/Spinner + Classic Genjreng)
+	ngamenMode         = "perfect",     -- "perfect" (100% Native SS) | "natural" (<100% Custom Accuracy)
+	ngamenAccuracyPct  = 100,           -- Target akurasi timing 34..100% (Quick 100% / 92% atau ketik manual!)
+	ngamenSlider       = true,          -- Auto-track Slider (bitstring penuh) & Spinner (putaran bonus)
+	autoNgamenGuiTap   = true,          -- Auto-Mulai ngamen + Auto-Playlist/Replay lagu Osu
+	ngamenKeepGui      = true,          -- Anti-Hide UI: cegah NgamenOsuUI menyembunyikan terminal/dock kita!
+	ngamenPlaylistMode = "urut",        -- "urut" (putar bergantian semua lagu terpilih) | "loop" (ulang 1 lagu)
+	ngamenPlaylist     = {},            -- Daftar ID lagu pilihan user untuk auto-playlist
+	ngamenBoardMode    = "semua",       -- "semua" (Peringkat.Lagu) | "musim" (PeringkatMusim.Lagu)
 
 	-- Visual
 	glassBlur         = 8,
@@ -266,17 +270,20 @@ local ST = {
 		remote = nil, osuData = nil, pengamenData = nil,
 		renderFn = nil, autoUpIdx = nil, stUpIdx = nil, modeUpIdx = nil,
 		ketukFn = nil, touchTbl = nil, bidang = nil, osuGui = nil,
+		hudWhitelistTbl = nil, guiWhitelisted = false,
 		classicGenjrengFn = nil, classicBtnRef = nil,
 		nativeAutoOn = false, nativeAutoSupported = false,
 		fakeTouch = nil, fakeTouchActive = false, spinAng = 0,
 		session = nil, osuMode = nil, songKey = "", lastSongId = nil,
+		selectedSongId = nil, playlistCursor = 1,
 		sent = {}, tapped = {}, offsets = {}, scanIdx = 1,
+		simPas = 0, simOke = 0,
 		lastBindScan = 0, lastGcScan = 0, lastJam = -1, lastJamClock = 0,
 		lastClassicBeat = -1, lastClassicAlat = "", lastAutoAction = 0, hasilEnteredAt = 0,
 		hitsPas = 0, hitsOke = 0, classicHits = 0, totalHits = 0,
 		engineLabel = "Menunggu koneksi...",
 		status = "MATI (aktifkan switch di kiri)",
-		logs = {}, lastUiRefresh = 0,
+		logs = {}, lastUiRefresh = 0, lastSongUiRefresh = 0,
 	},
 	entryTickById    = {},
 	entryRegimeById  = {},
@@ -324,7 +331,10 @@ local UI = {
 	styleBtns  = {},
 	groupBtns  = {},
 	sizeBtns   = {},
-	ngamenModeBtns = {},
+	ngamenModeBtns    = {},
+	ngamenSongRows    = {},
+	ngamenBoardRows   = {},
+	ngamenBoardBtns   = {},
 	numBoxes         = {},
 	rpBoxes          = {},
 	toggles          = {},
@@ -567,18 +577,30 @@ function F.loadConfig()
 		if #cleanM > 0 then C.models = cleanM end
 	end
 
-	for _, k in ipairs({ "webhookEnabled", "webhookOnTrade", "webhookOnRank", "webMonitorEnabled", "autoRunReconnect", "autoRejoinOnError", "autoExecEnabled", "autoTrade", "paperTrade", "autoTopUp", "autoRotateStale", "noSellAtLoss", "allowDca" }) do
+	for _, k in ipairs({ "webhookEnabled", "webhookOnTrade", "webhookOnRank", "webMonitorEnabled", "autoRunReconnect", "autoRejoinOnError", "autoExecEnabled", "autoTrade", "paperTrade", "autoTopUp", "autoRotateStale", "noSellAtLoss", "allowDca", "autoNgamen", "ngamenSlider", "autoNgamenGuiTap", "ngamenKeepGui" }) do
 		if type(sv[k]) == "boolean" then C[k] = sv[k] end
+	end
+	if sv.ngamenPlaylistMode == "urut" or sv.ngamenPlaylistMode == "loop" then C.ngamenPlaylistMode = sv.ngamenPlaylistMode end
+	if sv.ngamenBoardMode == "semua" or sv.ngamenBoardMode == "musim" then C.ngamenBoardMode = sv.ngamenBoardMode end
+	if type(sv.ngamenPlaylist) == "table" then
+		local pl = {}
+		for _, sid in ipairs(sv.ngamenPlaylist) do
+			local n = tonumber(sid)
+			if n then table.insert(pl, n) end
+		end
+		C.ngamenPlaylist = pl
 	end
 	local bounds = {
 		reportIntervalMin = { 0, 120 }, webSyncIntervalSec = { 20, 120 }, paperStartRp = { 1000, 1e16 },
 		minProfitRp = { 0, 1e16 }, maxProfitRp = { 0, 1e16 },
 		orderPct = { 5, 100 }, takeProfitPct = { 2, 200 }, stopLossPct = { 2, 60 },
 		maxPositions = { 0, 18 }, autoTopUpAmountRp = { 1000, 1e16 }, glassBlur = { 0, 20 },
+		ngamenAccuracyPct = { 34, 100 },
 	}
 	for k, b in pairs(bounds) do
 		if type(sv[k]) == "number" then C[k] = math.clamp(sv[k], b[1], b[2]) end
 	end
+	C.ngamenMode = (C.ngamenAccuracyPct >= 99.95) and "perfect" or "natural"
 end
 
 function F.saveConfig() return F.saveJson(CONFIG_FILE, C) end
@@ -1225,7 +1247,7 @@ function F.pushWebSnapshot()
 		bot = {
 			autoTrade = C.autoTrade, paperTrade = C.paperTrade, noSellAtLoss = C.noSellAtLoss,
 			stylePreset = C.stylePreset, sisaDetik = F.getSisaDetik(), currentJam = ST.currentJam,
-			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v6.3",
+			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v6.4",
 		},
 		holdings = holdings, market = market, history = history, news = news, sultanBoard = sultan,
 		hermes = {
@@ -3600,6 +3622,7 @@ function F.bindOsuEngine(force)
 		ng.nativeAutoSupported = (setUp ~= nil and autoIdx ~= nil)
 		ng.engineLabel = ng.nativeAutoSupported and "NATIVE OSU ENGINE (100% SS)"
 			or (ketukFn and "NATIVE KETUK() SYNC" or "PROTOCOL KETUKOSU FALLBACK")
+		F.protectGuiFromOsu()
 		F.pushNgamenLog(("Engine Osu terhubung: %s (autoIdx=%s, ketuk=%s)"):format(
 			ng.engineLabel, tostring(autoIdx or "-"), tostring(ketukFn ~= nil)))
 		return true
@@ -3628,6 +3651,198 @@ function F.bindOsuEngine(force)
 		end
 	end
 	return false
+end
+
+-- Anti-Hide UI saat Ngamen berlangsung: whitelist ScreenGui kita di tabel v_u_28 milik NgamenOsuUI + DisplayOrder tinggi
+function F.protectGuiFromOsu()
+	local ng = ST.ngamen
+	if not UI.gui or not UI.gui.Parent then return false end
+	pcall(function() UI.gui.DisplayOrder = 100 end)
+	if not ng.hudWhitelistTbl then
+		local getgcFn = (type(getgc) == "function") and getgc or nil
+		if getgcFn then
+			local okG, objs = pcall(getgcFn, true)
+			if okG and type(objs) == "table" then
+				for i = 1, #objs do
+					local t = objs[i]
+					if type(t) == "table" and rawget(t, "NgamenOsuGui") == true and rawget(t, "IntroGui") == true then
+						ng.hudWhitelistTbl = t
+						break
+					end
+				end
+			end
+		end
+	end
+	if ng.hudWhitelistTbl then
+		ng.hudWhitelistTbl[UI.gui.Name] = C.ngamenKeepGui and true or nil
+		ng.guiWhitelisted = C.ngamenKeepGui == true
+	end
+	if C.ngamenKeepGui and not UI.gui.Enabled then
+		pcall(function() UI.gui.Enabled = true end)
+	end
+	return ng.guiWhitelisted
+end
+
+-- Format angka skor dengan titik ribuan (418391 -> "418.391") sesuai Papan Skor game
+function F.formatScoreDot(n)
+	local s = tostring(math.floor(math.max(0, tonumber(n) or 0) + 0.5))
+	local out = s:reverse():gsub("(%d%d%d)", "%1."):reverse()
+	return out:gsub("^%.", "")
+end
+
+-- Format durasi detik -> "m:ss"
+function F.formatDurMMSS(sec)
+	local t = math.max(0, math.floor(tonumber(sec) or 0))
+	return ("%d:%02d"):format(math.floor(t / 60), t % 60)
+end
+
+-- Ambil daftar lagu resmi dari NgamenOsuData.LAGU
+function F.getOsuSongList()
+	local osuData = F.getNgamenOsuData()
+	if osuData and type(osuData.LAGU) == "table" and #osuData.LAGU > 0 then
+		return osuData.LAGU
+	end
+	return {}
+end
+
+function F.isSongInPlaylist(songId)
+	local idNum = tonumber(songId)
+	if not idNum or type(C.ngamenPlaylist) ~= "table" then return false end
+	for _, v in ipairs(C.ngamenPlaylist) do
+		if tonumber(v) == idNum then return true end
+	end
+	return false
+end
+
+function F.toggleSongInPlaylist(songId)
+	local idNum = tonumber(songId)
+	if not idNum then return false end
+	if type(C.ngamenPlaylist) ~= "table" then C.ngamenPlaylist = {} end
+	for i, v in ipairs(C.ngamenPlaylist) do
+		if tonumber(v) == idNum then
+			table.remove(C.ngamenPlaylist, i)
+			F.saveConfig()
+			return false
+		end
+	end
+	table.insert(C.ngamenPlaylist, idNum)
+	F.saveConfig()
+	return true
+end
+
+function F.isSongAllowed(song)
+	if type(song) ~= "table" or not song.id then return false end
+	local hasBoombox = S.LocalPlayer and S.LocalPlayer:GetAttribute("Boombox") == true
+	return (song.boombox ~= true) or hasBoombox
+end
+
+-- Baca rekor pribadi user untuk 1 lagu (dump_NgamenOsuPeringkat.lua:106-169)
+function F.getMySongRecord(song, useSeason)
+	if type(song) ~= "table" or not S.LocalPlayer then return nil, nil end
+	local osuData = F.getNgamenOsuData()
+	if useSeason then
+		local raw = S.LocalPlayer:GetAttribute("NgamenRekorMusim")
+		if type(raw) == "string" and raw ~= "" then
+			local ok, dec = pcall(function() return S.HttpService:JSONDecode(raw) end)
+			if ok and type(dec) == "table" then
+				local val = tonumber(dec[tostring(song.id)])
+				if val and val > 0 then return val, nil end
+			end
+		end
+		return nil, nil
+	end
+	local raw = S.LocalPlayer:GetAttribute("NgamenRekor")
+	if type(raw) ~= "string" or raw == "" then return nil, nil end
+	local ok, dec = pcall(function() return S.HttpService:JSONDecode(raw) end)
+	if not ok or type(dec) ~= "table" then return nil, nil end
+	local isV2 = osuData and type(osuData.v2) == "function" and pcall(osuData.v2) and osuData.v2()
+	local rec = (isV2 and dec[tostring(song.tingkat) .. "_" .. tostring(song.id)]) or dec[tostring(song.id)]
+	if type(rec) == "table" then
+		return tonumber(rec.skor), rec.huruf
+	end
+	return tonumber(rec), nil
+end
+
+-- Baca Papan Skor Top 10 untuk 1 lagu langsung dari ReplicatedStorage.Peringkat.Lagu / PeringkatMusim.Lagu
+function F.readSongLeaderboard(songId, useSeason)
+	local entries, myRank = {}, nil
+	if not songId then return entries, nil, false end
+	local folder = nil
+	local seasonExists = false
+	pcall(function()
+		local pm = S.ReplicatedStorage:FindFirstChild("PeringkatMusim")
+		local pmLagu = pm and pm:FindFirstChild("Lagu")
+		seasonExists = (pmLagu ~= nil)
+		if useSeason and pmLagu then
+			folder = pmLagu
+		else
+			local pr = S.ReplicatedStorage:FindFirstChild("Peringkat")
+			folder = pr and pr:FindFirstChild("Lagu")
+		end
+	end)
+	local sv = folder and folder:FindFirstChild(tostring(songId))
+	if sv and sv:IsA("StringValue") and type(sv.Value) == "string" and sv.Value ~= "" then
+		local ok, dec = pcall(function() return S.HttpService:JSONDecode(sv.Value) end)
+		if ok and type(dec) == "table" then
+			entries = dec
+			local myUid = S.LocalPlayer and S.LocalPlayer.UserId
+			for i, e in ipairs(entries) do
+				if type(e) == "table" and tonumber(e.id) == myUid then myRank = i; break end
+			end
+		end
+	end
+	return entries, myRank, seasonExists
+end
+
+-- Set target akurasi timing custom (34..100%) dan sinkronkan engine native / custom
+function F.setNgamenAccuracy(pct)
+	local v = math.clamp(math.floor((tonumber(pct) or 100) * 10 + 0.5) / 10, 34, 100)
+	C.ngamenAccuracyPct = v
+	C.ngamenMode = (v >= 99.95) and "perfect" or "natural"
+	F.saveConfig()
+	F.syncControls()
+	if C.autoNgamen then
+		F.setNativeOsuAuto((v >= 99.95) and C.ngamenSlider and ST.ngamen.nativeAutoSupported)
+	end
+	F.pushNgamenLog(("Target akurasi -> %.1f%% (%s)"):format(v, v >= 99.95 and "Native SS" or "Custom Timing"))
+	pcall(F.renderNgamenTab)
+end
+
+-- Mainkan / kejar skor 1 lagu secara instan (otomatis mulai ngamen dulu bila sedang idle)
+function F.playOsuSongNow(songId)
+	local sid = tonumber(songId)
+	if not sid then return false end
+	local rem = F.getNgamenRemote()
+	if not rem then F.notify("Auto Ngamen", "Remotes.Ngamen belum ditemukan!", 3); return false end
+	local lp = S.LocalPlayer
+	local char = lp and lp.Character
+	local alat = char and char:GetAttribute("Ngamen")
+	ST.ngamen.selectedSongId = sid
+	ST.ngamen.lastSongId = sid
+	task.spawn(function()
+		if not alat then
+			local pakai = lp and lp:GetAttribute("NgamenPakai")
+			if not pakai or pakai == "" then
+				F.notify("Auto Ngamen", "Pegang alat musik dulu di Lemari / Bang Genjreng!", 4)
+				return
+			end
+			pcall(function() rem:FireServer("mulai") end)
+			task.wait(0.7)
+		end
+		if lp and lp:GetAttribute("Set_NgamenGampang") == true then
+			pcall(function()
+				lp:SetAttribute("Set_NgamenGampang", false)
+				local sr = S.ReplicatedStorage:FindFirstChild("Remotes") and S.ReplicatedStorage.Remotes:FindFirstChild("SimpanSetelan")
+				if sr then sr:FireServer("NgamenGampang", false) end
+			end)
+			task.wait(0.25)
+		end
+		pcall(function() rem:FireServer("lagu", sid) end)
+		local osuData = F.getNgamenOsuData()
+		local info = osuData and type(osuData.lagu) == "function" and osuData.lagu(sid)
+		F.pushNgamenLog("Memainkan lagu: " .. tostring(info and info.judul or sid))
+	end)
+	return true
 end
 
 -- Cari fungsi genjreng() asli milik NgamenUI dari GenjrengN.InputBegan agar animasi + audio + FireServer sinkron 100%
@@ -3662,23 +3877,46 @@ local function getClassicGenjrengFn(btn)
 	return nil
 end
 
--- Pilih ID lagu yang valid & bukan Boombox-locked (verifikasi dump_NgamenOsuUI.lua:3203)
-local function pickPlayableSongId()
+-- Pilih ID lagu berikutnya dari Playlist (Urut/Loop), filter Boombox terkunci (dump_NgamenOsuUI.lua:3203)
+local function pickPlayableSongId(advancePlaylist)
 	local ng = ST.ngamen
 	local hasBoombox = S.LocalPlayer and S.LocalPlayer:GetAttribute("Boombox") == true
 	local osuData = F.getNgamenOsuData()
-	local function isAllowed(id)
+	local function isAllowedId(id)
 		if not id then return false end
 		if not osuData or type(osuData.lagu) ~= "function" then return true end
 		local okL, info = pcall(osuData.lagu, id)
 		if not okL or type(info) ~= "table" then return false end
 		return (info.boombox ~= true) or hasBoombox
 	end
-	if ng.lastSongId and isAllowed(ng.lastSongId) then return ng.lastSongId end
+
+	-- Bangun antrean playlist valid dari pilihan user
+	local queue = {}
+	if type(C.ngamenPlaylist) == "table" then
+		for _, sid in ipairs(C.ngamenPlaylist) do
+			if isAllowedId(sid) then table.insert(queue, tonumber(sid)) end
+		end
+	end
+
+	if C.ngamenPlaylistMode == "loop" then
+		if ng.selectedSongId and isAllowedId(ng.selectedSongId) then return ng.selectedSongId end
+		if #queue > 0 then return queue[1] end
+		if ng.lastSongId and isAllowedId(ng.lastSongId) then return ng.lastSongId end
+	elseif #queue > 0 then
+		if advancePlaylist then
+			ng.playlistCursor = (ng.playlistCursor % #queue) + 1
+		elseif ng.playlistCursor < 1 or ng.playlistCursor > #queue then
+			ng.playlistCursor = 1
+		end
+		return queue[ng.playlistCursor]
+	end
+
+	if ng.selectedSongId and isAllowedId(ng.selectedSongId) then return ng.selectedSongId end
+	if ng.lastSongId and isAllowedId(ng.lastSongId) then return ng.lastSongId end
 	if ng.osuGui and ng.osuGui.Parent then
-		local panel = ng.osuGui:FindFirstChild("PanelGelap")
+		local panel = ng.osuGui:FindFirstChild("PanelPilih") or ng.osuGui:FindFirstChild("PanelGelap")
 		local pilihan = panel and panel:GetAttribute("Pilihan")
-		if pilihan and isAllowed(pilihan) then return pilihan end
+		if pilihan and isAllowedId(pilihan) then return pilihan end
 	end
 	if osuData and type(osuData.LAGU) == "table" then
 		for _, lg in ipairs(osuData.LAGU) do
@@ -3688,7 +3926,7 @@ local function pickPlayableSongId()
 	return nil
 end
 
--- Classic Ngamen Beat-Sync (GenjrengN tepat irama server) + Auto Mulai + Auto Replay Osu
+-- Classic Ngamen Beat-Sync (GenjrengN tepat irama server) + Auto Mulai + Auto Playlist/Replay Osu
 function F.stepClassicNgamen(now)
 	local ng = ST.ngamen
 	local rem = F.getNgamenRemote()
@@ -3718,7 +3956,7 @@ function F.stepClassicNgamen(now)
 			local srvNow = workspace:GetServerTimeNow()
 			local beat = math.floor(srvNow / jeda + 0.5)
 			local err = math.abs(srvNow - beat * jeda)
-			local win = (C.ngamenMode == "natural") and 0.065 or 0.045
+			local win = ((tonumber(C.ngamenAccuracyPct) or 100) < 99.95) and 0.065 or 0.045
 			if (alat ~= ng.lastClassicAlat or beat > ng.lastClassicBeat) and err <= win then
 				ng.lastClassicBeat = beat
 				ng.lastClassicAlat = alat
@@ -3740,10 +3978,9 @@ function F.stepClassicNgamen(now)
 		end
 	end
 
-	-- 2. AUTO MULAI & AUTO REPLAY LAGU OSU (hanya bila switch C.autoNgamenGuiTap aktif)
+	-- 2. AUTO MULAI & AUTO PLAYLIST / REPLAY LAGU OSU (hanya bila switch C.autoNgamenGuiTap aktif)
 	if not C.autoNgamenGuiTap then return false end
 	if not alat then
-		-- Belum mulai ngamen -> tekan "mulai" otomatis jika alat sudah dipakai di Lemari
 		local pakai = lp and lp:GetAttribute("NgamenPakai")
 		if pakai and pakai ~= "" and ngGui and ngGui.Enabled and (now - ng.lastAutoAction) >= 2.2 then
 			local b1 = wadah and wadah:FindFirstChild("NgamenBesarN")
@@ -3757,30 +3994,35 @@ function F.stepClassicNgamen(now)
 			end
 		end
 	elseif not inOsuSong and (lp and lp:GetAttribute("Set_NgamenGampang") ~= true) then
-		-- Sedang di layar "pilih" atau "hasil" Osu -> auto mulai/replay lagu!
 		local mode = ng.osuMode
 		if mode == "hasil" then
 			if ng.hasilEnteredAt == 0 then ng.hasilEnteredAt = now end
 			if (now - ng.hasilEnteredAt) >= 2.2 and (now - ng.lastAutoAction) >= 2.0 then
-				local sid = pickPlayableSongId()
+				local sid = pickPlayableSongId(true)
 				if sid then
 					ng.lastAutoAction = now
 					ng.hasilEnteredAt = 0
+					ng.selectedSongId = sid
 					pcall(function() rem:FireServer("lagu", sid) end)
-					ng.status = "Auto-Replay lagu Osu..."
-					F.pushNgamenLog("Auto-Replay lagu ID " .. tostring(sid))
+					local osuData = F.getNgamenOsuData()
+					local lg = osuData and type(osuData.lagu) == "function" and osuData.lagu(sid)
+					ng.status = "Auto-Playlist berikutnya: " .. tostring(lg and lg.judul or sid)
+					F.pushNgamenLog("Auto-Playlist -> " .. tostring(lg and lg.judul or sid))
 					return true
 				end
 			end
 		elseif mode == "pilih" then
 			ng.hasilEnteredAt = 0
 			if (now - ng.lastAutoAction) >= 1.8 then
-				local sid = pickPlayableSongId()
+				local sid = pickPlayableSongId(false)
 				if sid then
 					ng.lastAutoAction = now
+					ng.selectedSongId = sid
 					pcall(function() rem:FireServer("lagu", sid) end)
-					ng.status = "Auto-Pilih & Mulai lagu Osu..."
-					F.pushNgamenLog("Auto-Mulai lagu ID " .. tostring(sid))
+					local osuData = F.getNgamenOsuData()
+					local lg = osuData and type(osuData.lagu) == "function" and osuData.lagu(sid)
+					ng.status = "Auto-Mulai lagu: " .. tostring(lg and lg.judul or sid)
+					F.pushNgamenLog("Auto-Mulai -> " .. tostring(lg and lg.judul or sid))
 					return true
 				end
 			end
@@ -3844,7 +4086,10 @@ function F.findNgamenSession(forceScan)
 	if best then
 		local l = best.l or {}
 		local sid = best.id or l.id
-		if sid then ng.lastSongId = sid end
+		if sid then
+			ng.lastSongId = sid
+			if not ng.selectedSongId then ng.selectedSongId = sid end
+		end
 		local key = tostring(sid or "0") .. ":" .. tostring(math.floor(tonumber(best.mulai) or 0))
 		if key ~= ng.songKey then
 			F.clearNgamenFakeTouch()
@@ -3854,6 +4099,8 @@ function F.findNgamenSession(forceScan)
 			ng.tapped = {}
 			ng.offsets = {}
 			ng.scanIdx = 1
+			ng.simPas = 0
+			ng.simOke = 0
 			ng.hasilEnteredAt = 0
 			ng.lastJam = getOsuJam(best)
 			ng.lastJamClock = now
@@ -3880,9 +4127,10 @@ function F.stepAutoNgamen()
 	end
 	local now = os.clock()
 	local st = F.findNgamenSession(false)
+	local targetAcc = math.clamp(tonumber(C.ngamenAccuracyPct) or 100, 34, 100)
 
-	-- Mode Perfect + Slider ON + Native Engine tersedia -> aktifkan flag auto-play native NgamenOsuUI (v_u_1068)!
-	local wantNative = (C.ngamenMode == "perfect") and (C.ngamenSlider == true) and ng.nativeAutoSupported
+	-- Target 100% + Slider ON + Native Engine tersedia -> aktifkan flag auto-play native NgamenOsuUI (v_u_1068)!
+	local wantNative = (targetAcc >= 99.95) and (C.ngamenSlider == true) and ng.nativeAutoSupported
 	F.setNativeOsuAuto(wantNative)
 
 	if not st or st.selesai then
@@ -3897,8 +4145,8 @@ function F.stepAutoNgamen()
 
 	-- Jika Native Auto-Play Engine aktif -> NgamenOsuUI sendiri mengeksekusi 100% Tap, Slider & Spinner tiap RenderStepped!
 	if ng.nativeAutoOn then
-		ng.status = ("NATIVE SS AKTIF: %s (Skor %d • Combo x%d)"):format(
-			tostring(st.l and st.l.judul or "Lagu"), tonumber(st.skor) or 0, tonumber(st.combo) or 0)
+		ng.status = ("NATIVE 100%% SS: %s (Skor %s • x%d)"):format(
+			tostring(st.l and st.l.judul or "Lagu"), F.formatScoreDot(tonumber(st.skor) or 0), tonumber(st.combo) or 0)
 		ng.scanIdx = math.max(1, tonumber(st.iLewat) or 1)
 		if ST.activePage == "ngamen" and (now - ng.lastUiRefresh) >= 0.25 then
 			ng.lastUiRefresh = now
@@ -3907,7 +4155,8 @@ function F.stepAutoNgamen()
 		return
 	end
 
-	-- Jalur Natural Pro (92% PAS / 8% OKE) atau Fallback bila setupvalue tidak tersedia:
+	-- Jalur Custom Akurasi (34..99.9%) atau Fallback bila setupvalue tidak tersedia:
+	-- Rumus resmi NgamenOsuData.akurasi: (pas*300 + oke*100) / (total*300) -> pPas = clamp((1.5*targetAcc - 50)/100, 0, 1)
 	local rem = F.getNgamenRemote()
 	local osuData = F.getNgamenOsuData()
 	local jam = getOsuJam(st)
@@ -3916,8 +4165,8 @@ function F.stepAutoNgamen()
 	local jPas = math.max(0.05, tonumber(st.jPas) or 0.12)
 	local jOke = math.max(jPas + 0.04, tonumber(st.jOke) or 0.22)
 	local mel  = math.max(jOke + 0.04, tonumber(st.mel) or 0.27)
+	local pPasTarget = math.clamp((1.5 * targetAcc - 50) / 100, 0, 1)
 
-	-- Majukan pointer scanIdx sejalan dengan iLewat game
 	if tonumber(st.iLewat) and st.iLewat > ng.scanIdx then ng.scanIdx = st.iLewat end
 	while ng.scanIdx <= total do
 		local n0 = daftar[ng.scanIdx]
@@ -3941,15 +4190,28 @@ function F.stepAutoNgamen()
 			local tEnd = tHit + dur
 			local jenis = tonumber(note.jenis) or 0
 
-			-- 1. Tentukan jitter humanis per not (Natural: 92% PAS / 8% OKE, Perfect fallback: <= 12ms)
+			-- 1. Closed-loop timing controller agar akurasi akhir lagu presisi mendekati targetAcc (Full Combo!)
 			local off = ng.offsets[idx]
 			if not off then
-				local wantOke = (C.ngamenMode == "natural") and (math.random() < 0.08)
+				local wantOke = false
+				if targetAcc < 99.95 and jenis == 0 then
+					local doneN = ng.simPas + ng.simOke
+					local liveAcc = doneN > 0 and ((ng.simPas * 300 + ng.simOke * 100) / (doneN * 300) * 100) or targetAcc
+					if liveAcc > (targetAcc + 0.45) then
+						wantOke = true
+					elseif liveAcc < (targetAcc - 0.45) then
+						wantOke = false
+					else
+						wantOke = (math.random() > pPasTarget)
+					end
+				end
 				if wantOke then
+					ng.simOke += 1
 					local sign = math.random() < 0.5 and -1 or 1
-					off = { grade = 1, delta = sign * (jPas + 0.015 + math.random() * math.max(0.01, (jOke - jPas) * 0.50)) }
+					off = { grade = 1, delta = sign * (jPas + 0.014 + math.random() * math.max(0.01, (jOke - jPas) * 0.52)) }
 				else
-					local maxJ = (C.ngamenMode == "natural") and math.min(0.036, jPas * 0.30) or math.min(0.012, jPas * 0.12)
+					ng.simPas += 1
+					local maxJ = (targetAcc < 99.95) and math.min(0.036, jPas * 0.30) or math.min(0.012, jPas * 0.12)
 					off = { grade = 2, delta = (math.random() * 2 - 1) * maxJ }
 				end
 				ng.offsets[idx] = off
@@ -4020,7 +4282,7 @@ function F.stepAutoNgamen()
 		end
 	end
 
-	-- Update virtual touch di tabel v_u_881 milik NgamenOsuUI (untuk Natural Slider & Spinner)
+	-- Update virtual touch di tabel v_u_881 milik NgamenOsuUI (untuk Natural/Custom Slider & Spinner)
 	if wantTouchPos and ng.touchTbl then
 		if not ng.fakeTouch then
 			ng.fakeTouch = { UserInputState = Enum.UserInputState.Change, Position = Vector3.new(wantTouchPos.X, wantTouchPos.Y, 0) }
@@ -4034,9 +4296,8 @@ function F.stepAutoNgamen()
 		F.clearNgamenFakeTouch()
 	end
 
-	ng.status = ("%s: %s (Skor %d • Combo x%d)"):format(
-		C.ngamenMode == "natural" and "NATURAL PRO" or "FALLBACK SYNC",
-		tostring(st.l and st.l.judul or "Lagu"), tonumber(st.skor) or 0, tonumber(st.combo) or 0)
+	ng.status = ("CUSTOM %.0f%%: %s (Skor %s • x%d)"):format(
+		targetAcc, tostring(st.l and st.l.judul or "Lagu"), F.formatScoreDot(tonumber(st.skor) or 0), tonumber(st.combo) or 0)
 	if ST.activePage == "ngamen" and (now - ng.lastUiRefresh) >= 0.25 then
 		ng.lastUiRefresh = now
 		pcall(F.renderNgamenTab)
@@ -4153,9 +4414,34 @@ function F.syncControls()
 		b.BackgroundColor3 = on and (key == "agentic" and T.Purple or T.Lime) or T.CardSoft
 		b.TextColor3 = on and (key == "agentic" and Color3.new(1, 1, 1) or T.Ink) or T.Text
 	end
+	local accNow = math.clamp(tonumber(C.ngamenAccuracyPct) or 100, 34, 100)
 	for mk, b in pairs(UI.ngamenModeBtns) do
-		local on = (C.ngamenMode == mk)
-		b.BackgroundColor3 = on and (mk == "perfect" and T.Lime or T.Cyan) or T.CardSoft
+		local on = (mk == "100" and accNow >= 99.95) or (mk == "92" and math.abs(accNow - 92) < 0.05)
+		b.BackgroundColor3 = on and (mk == "100" and T.Lime or T.Cyan) or T.CardSoft
+		b.TextColor3 = on and T.Ink or T.Text
+	end
+	if UI.ngamenAccBox and UI.ngamenAccBox.Parent then
+		UI.ngamenAccBox.Text = tostring(math.floor(accNow * 10 + 0.5) / 10)
+	end
+	if UI.ngamenAccInfoLbl and UI.ngamenAccInfoLbl.Parent then
+		if accNow >= 99.95 then
+			UI.ngamenAccInfoLbl.Text = "Target: 100% -> Native SS Engine (100% PAS • Full Combo)"
+			UI.ngamenAccInfoLbl.TextColor3 = T.Lime
+		else
+			local pPas = math.floor(math.clamp((1.5 * accNow - 50), 0, 100) + 0.5)
+			UI.ngamenAccInfoLbl.Text = ("Target: %.1f%% -> ~%d%% PAS / %d%% OKE (Full Combo)"):format(accNow, pPas, 100 - pPas)
+			UI.ngamenAccInfoLbl.TextColor3 = T.Cyan
+		end
+	end
+	if UI.ngamenPlaylistModeBtn and UI.ngamenPlaylistModeBtn.Parent then
+		local isLoop = (C.ngamenPlaylistMode == "loop")
+		UI.ngamenPlaylistModeBtn.Text = isLoop and "LOOP 1" or "URUT"
+		UI.ngamenPlaylistModeBtn.BackgroundColor3 = isLoop and T.Amber or T.Purple
+		UI.ngamenPlaylistModeBtn.TextColor3 = isLoop and T.Ink or Color3.new(1, 1, 1)
+	end
+	for bk, b in pairs(UI.ngamenBoardBtns) do
+		local on = (C.ngamenBoardMode == bk)
+		b.BackgroundColor3 = on and T.Amber or T.CardSoft
 		b.TextColor3 = on and T.Ink or T.Text
 	end
 	if UI.paperBadge then UI.paperBadge.Visible = C.paperTrade end
@@ -4461,16 +4747,17 @@ function F.buildAutoPage(pAuto)
 end
 
 function F.buildNgamenPage(pNgamen)
+	-- KIRI: Kontrol Auto Ngamen + Akurasi Custom (Quick 100% / 92% + Input %) + Playlist Lagu
 	local leftCard = makeGlassCard(pNgamen, { Size = UDim2.new(0.52, -5, 1, 0) })
-	local sc = New("ScrollingFrame", { Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 1, -16), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Lime, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = leftCard }, { New("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }) })
+	local sc = New("ScrollingFrame", { Position = UDim2.fromOffset(8, 6), Size = UDim2.new(1, -16, 1, -12), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Lime, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = leftCard }, { New("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }) })
 
 	local ord = 0
 	local function addNgSwitch(title, sub, key, colOn, onChange)
 		ord += 1
-		local row = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.45, BorderSizePixel = 0, Parent = sc }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }) })
-		New("TextLabel", { Position = UDim2.fromOffset(8, 3), Size = UDim2.new(1, -74, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = title, Parent = row })
-		New("TextLabel", { Position = UDim2.fromOffset(8, 17), Size = UDim2.new(1, -74, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = sub, Parent = row })
-		local btn = New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(58, 22), BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+		local row = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 31), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.45, BorderSizePixel = 0, Parent = sc }, { New("UICorner", { CornerRadius = UDim.new(0, 8) }) })
+		New("TextLabel", { Position = UDim2.fromOffset(8, 2), Size = UDim2.new(1, -72, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = title, Parent = row })
+		New("TextLabel", { Position = UDim2.fromOffset(8, 16), Size = UDim2.new(1, -72, 0, 12), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 8, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = sub, Parent = row })
+		local btn = New("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(56, 20), BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, Parent = row }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 		local function paint()
 			btn.BackgroundColor3 = C[key] and colOn or T.Card
 			btn.TextColor3 = C[key] and T.Ink or T.Muted
@@ -4490,9 +4777,9 @@ function F.buildNgamenPage(pNgamen)
 		if on then
 			ST.ngamen.status = "Menghubungkan engine NgamenOsuUI..."
 			F.findNgamenSession(true)
-			local wantNative = (C.ngamenMode == "perfect") and (C.ngamenSlider == true) and ST.ngamen.nativeAutoSupported
+			local wantNative = ((tonumber(C.ngamenAccuracyPct) or 100) >= 99.95) and (C.ngamenSlider == true) and ST.ngamen.nativeAutoSupported
 			F.setNativeOsuAuto(wantNative)
-			F.notify("Auto Ngamen v6.3", "AKTIF! Engine: " .. tostring(ST.ngamen.engineLabel), 4)
+			F.notify("Auto Ngamen v6.4", "AKTIF! Engine: " .. tostring(ST.ngamen.engineLabel), 4)
 		else
 			F.releaseNgamenPointer()
 			ST.ngamen.status = "MATI (aktifkan switch di atas)"
@@ -4500,73 +4787,147 @@ function F.buildNgamenPage(pNgamen)
 	end)
 	addNgSwitch("AUTO SLIDER & SPINNER (FULL BITSTRING)", "Ikuti bola slider (tick/balik/ekor 100%) + putar spinner 1.3x bonus", "ngamenSlider", T.Cyan, function(on)
 		if C.autoNgamen then
-			F.setNativeOsuAuto((C.ngamenMode == "perfect") and on and ST.ngamen.nativeAutoSupported)
+			F.setNativeOsuAuto(((tonumber(C.ngamenAccuracyPct) or 100) >= 99.95) and on and ST.ngamen.nativeAutoSupported)
 		end
 	end)
-	addNgSwitch("AUTO MULAI & AUTO REPLAY LAGU", "Otomatis mulai ngamen (mulai) + replay lagu Osu di layar Hasil/Pilih", "autoNgamenGuiTap", T.Amber)
+	addNgSwitch("AUTO MULAI & AUTO PLAYLIST LAGU", "Otomatis mulai ngamen + lanjut lagu sesuai playlist / loop di bawah", "autoNgamenGuiTap", T.Amber)
+	addNgSwitch("ANTI-HIDE UI SAAT NGAMEN", "Jaga menu & dock tetap muncul di atas layar saat lagu Osu berjalan", "ngamenKeepGui", T.Purple, function()
+		F.protectGuiFromOsu()
+	end)
 
+	-- PERSEN AKURASI TIMING: Quick 100% & 92% + Input Custom Manual
 	ord += 1
-	New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Cyan, Text = "MODE AKURASI TIMING:", Parent = sc })
+	New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Cyan, Text = "PERSEN AKURASI TIMING (QUICK 100% / 92% ATAU CUSTOM %):", Parent = sc })
 	ord += 1
-	local mRow = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Parent = sc })
-	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), Parent = mRow })
-	for _, md in ipairs({
-		{ id = "perfect", lbl = "PAS 100% (Native SS)" },
-		{ id = "natural", lbl = "Natural Pro (92% PAS)" },
+	local accRow = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Parent = sc })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), Parent = accRow })
+	for _, qp in ipairs({
+		{ id = "100", val = 100, lbl = "100% (SS)" },
+		{ id = "92",  val = 92,  lbl = "92% (Pro)" },
 	}) do
-		local b = New("TextButton", { Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Text, Text = md.lbl, Parent = mRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
-		bindClick(b, function()
-			C.ngamenMode = md.id; F.saveConfig(); F.syncControls()
-			if C.autoNgamen then
-				F.setNativeOsuAuto((md.id == "perfect") and C.ngamenSlider and ST.ngamen.nativeAutoSupported)
-			end
-			F.pushNgamenLog("Mode akurasi -> " .. md.lbl)
-		end)
-		UI.ngamenModeBtns[md.id] = b
+		local b = New("TextButton", { Size = UDim2.new(0.28, -2, 1, 0), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Text, Text = qp.lbl, Parent = accRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+		bindClick(b, function() F.setNgamenAccuracy(qp.val) end)
+		UI.ngamenModeBtns[qp.id] = b
 	end
+	UI.ngamenAccBox = New("TextBox", {
+		Size = UDim2.new(0.26, -2, 1, 0), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.15, BorderSizePixel = 0,
+		Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = T.Lime, PlaceholderText = "34-100%",
+		Text = tostring(C.ngamenAccuracyPct or 100), ClearTextOnFocus = false, Parent = accRow,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 7) }), New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = 0.6 }) })
+	local btnSetAcc = New("TextButton", { Size = UDim2.new(0.18, -2, 1, 0), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = T.Ink, Text = "SET %", Parent = accRow }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
+	local function applyAccBox()
+		local raw = tostring(UI.ngamenAccBox.Text or ""):gsub("%%", ""):gsub(",", ".")
+		local v = tonumber(raw)
+		if v then
+			F.setNgamenAccuracy(v)
+		else
+			UI.ngamenAccBox.Text = tostring(C.ngamenAccuracyPct or 100)
+		end
+	end
+	bindClick(btnSetAcc, applyAccBox)
+	UI.ngamenAccBox.FocusLost:Connect(function() applyAccBox() end)
 
 	ord += 1
-	UI.btnNgamenScan = New("TextButton", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = T.Purple, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = Color3.new(1, 1, 1), Text = "SCAN / HUBUNGKAN ENGINE NGAMEN SEKARANG", Parent = sc }, { New("UICorner", { CornerRadius = UDim.new(0, 7) }) })
-	bindClick(UI.btnNgamenScan, function()
+	UI.ngamenAccInfoLbl = New("TextLabel", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "Target: 100% -> Native SS Engine (100% PAS • Full Combo)", Parent = sc })
+
+	-- PLAYLIST LAGU AUTO NGAMEN (toolbar + daftar lagu pooled)
+	ord += 1
+	local plHead = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, Parent = sc })
+	UI.ngamenPlaylistHdrLbl = New("TextLabel", { Size = UDim2.new(0.42, 0, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Amber, Text = "PLAYLIST LAGU (0 dipilih)", Parent = plHead })
+	local plBtns = New("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0.58, 0, 1, 0), BackgroundTransparency = 1, Parent = plHead })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, Padding = UDim.new(0, 3), Parent = plBtns })
+	local btnPlAll = New("TextButton", { Size = UDim2.fromOffset(48, 20), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Lime, Text = "SEMUA", Parent = plBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+	local btnPlClr = New("TextButton", { Size = UDim2.fromOffset(44, 20), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Red, Text = "RESET", Parent = plBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+	UI.ngamenPlaylistModeBtn = New("TextButton", { Size = UDim2.fromOffset(48, 20), BackgroundColor3 = T.Purple, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = Color3.new(1, 1, 1), Text = "URUT", Parent = plBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+	local btnPlScan = New("TextButton", { Size = UDim2.fromOffset(44, 20), BackgroundColor3 = T.Cyan, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Ink, Text = "SCAN", Parent = plBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+
+	bindClick(btnPlAll, function()
+		local songs = F.getOsuSongList()
+		local pl = {}
+		for _, lg in ipairs(songs) do
+			if F.isSongAllowed(lg) then table.insert(pl, tonumber(lg.id)) end
+		end
+		C.ngamenPlaylist = pl; ST.ngamen.playlistCursor = 1; F.saveConfig()
+		F.pushNgamenLog(("Playlist -> pilih semua (%d lagu)"):format(#pl))
+		pcall(F.renderNgamenTab, true)
+	end)
+	bindClick(btnPlClr, function()
+		C.ngamenPlaylist = {}; ST.ngamen.playlistCursor = 1; F.saveConfig()
+		F.pushNgamenLog("Playlist dikosongkan")
+		pcall(F.renderNgamenTab, true)
+	end)
+	bindClick(UI.ngamenPlaylistModeBtn, function()
+		C.ngamenPlaylistMode = (C.ngamenPlaylistMode == "loop") and "urut" or "loop"
+		F.saveConfig(); F.syncControls()
+		F.pushNgamenLog("Mode playlist -> " .. (C.ngamenPlaylistMode == "loop" and "LOOP 1 LAGU" or "URUT PLAYLIST"))
+	end)
+	bindClick(btnPlScan, function()
 		local st = F.findNgamenSession(true)
-		pcall(F.renderNgamenTab)
-		F.notify("Auto Ngamen v6.3", st and ("Terhubung ke: " .. tostring(st.l and st.l.judul or "Lagu aktif")) or ("Engine: " .. tostring(ST.ngamen.engineLabel) .. " — siap saat lagu mulai!"), 4)
+		F.protectGuiFromOsu()
+		pcall(F.renderNgamenTab, true)
+		F.notify("Auto Ngamen v6.4", st and ("Terhubung: " .. tostring(st.l and st.l.judul or "Lagu")) or ("Engine: " .. tostring(ST.ngamen.engineLabel)), 3)
 	end)
 
 	ord += 1
-	New("TextLabel", {
-		LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 72), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.25, BorderSizePixel = 0,
-		Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Muted,
-		Text = "CARA PAKAI AUTO NGAMEN v6.3:\n1. Nyalakan 'AUTO NGAMEN OSU + CLASSIC' (PAS 100% memakai auto-play native NgamenOsuUI: Tap + Slider + Spinner = SS!).\n2. Untuk Mode Gampang (GenjrengN), bot otomatis ketuk tepat beat server (Semangat 100%).\n3. Nyalakan 'AUTO MULAI & REPLAY' bila ingin loop lagu otomatis tanpa ganggu Auto-Trade FLOP!",
-		Parent = sc,
-	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+	UI.ngamenSongListBox = New("Frame", { LayoutOrder = ord, Size = UDim2.new(1, 0, 0, 120), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.25, BorderSizePixel = 0, Parent = sc }, {
+		New("UICorner", { CornerRadius = UDim.new(0, 8) }),
+		New("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }),
+		New("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }),
+	})
 
-	-- Kanan: Monitor Live Lagu, Skor, Combo & Log Ngamen
+	-- KANAN: Monitor Live + PAPAN SKOR TOP 10 Tiap Lagu + Log Kompak
 	local rightCard = makeGlassCard(pNgamen, { Position = UDim2.new(0.52, 5, 0, 0), Size = UDim2.new(0.48, -5, 1, 0) })
-	New("TextLabel", { Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "MONITOR AUTO NGAMEN LIVE", Parent = rightCard })
+	New("TextLabel", { Position = UDim2.fromOffset(8, 5), Size = UDim2.new(1, -16, 0, 13), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "MONITOR LIVE & PAPAN SKOR LAGU", Parent = rightCard })
 
 	UI.ngamenStatusLbl = New("TextLabel", {
-		Position = UDim2.fromOffset(10, 24), Size = UDim2.new(1, -20, 0, 34), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0,
-		Font = Enum.Font.GothamBold, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextColor3 = T.Cyan,
+		Position = UDim2.fromOffset(8, 20), Size = UDim2.new(1, -16, 0, 22), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.2, BorderSizePixel = 0,
+		Font = Enum.Font.GothamBold, TextSize = 9, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextColor3 = T.Cyan,
 		Text = "Status: MATI (aktifkan switch di kiri)", Parent = rightCard,
-	}, { New("UICorner", { CornerRadius = UDim.new(0, 7) }), New("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }), New("UIPadding", { PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }) })
 
 	UI.ngamenStatsLbl = New("TextLabel", {
-		Position = UDim2.fromOffset(10, 64), Size = UDim2.new(1, -20, 0, 68), BackgroundColor3 = Color3.fromRGB(22, 34, 60), BackgroundTransparency = 0.2, BorderSizePixel = 0,
-		Font = Enum.Font.Code, TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Text,
-		Text = "Lagu   : -\nProgres: 0 / 0 not (0.0d)\nHasil  : PAS 0 | OKE 0 | MISS 0\nCombo  : 0 (Max 0) | Skor: 0", Parent = rightCard,
-	}, { New("UICorner", { CornerRadius = UDim.new(0, 7) }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+		Position = UDim2.fromOffset(8, 45), Size = UDim2.new(1, -16, 0, 52), BackgroundColor3 = Color3.fromRGB(22, 34, 60), BackgroundTransparency = 0.2, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = T.Text,
+		Text = "Lagu   : -\nProgres: 0/0 | PAS 0 OKE 0 MISS 0\nCombo  : x0 | Skor: 0 | Uang: Rp0", Parent = rightCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 6) }), New("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }) })
+
+	-- Papan Skor Card (Top 10 lagu terpilih agar mudah dikejar!)
+	local lbCard = New("Frame", { Position = UDim2.fromOffset(8, 102), Size = UDim2.new(1, -16, 1, -172), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.16, BorderSizePixel = 0, Parent = rightCard }, {
+		New("UICorner", { CornerRadius = UDim.new(0, 8) }),
+		New("UIStroke", { Thickness = 1, Color = T.Amber, Transparency = 0.65 }),
+	})
+	UI.ngamenBoardTitleLbl = New("TextLabel", { Position = UDim2.fromOffset(7, 4), Size = UDim2.new(1, -142, 0, 15), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 10, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Amber, Text = "PAPAN SKOR: -", Parent = lbCard })
+	local lbBtns = New("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -5, 0, 3), Size = UDim2.fromOffset(136, 18), BackgroundTransparency = 1, Parent = lbCard })
+	New("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, Padding = UDim.new(0, 3), Parent = lbBtns })
+	for _, bm in ipairs({ { id = "semua", lbl = "ALL" }, { id = "musim", lbl = "SEASON" } }) do
+		local b = New("TextButton", { Size = UDim2.fromOffset(bm.id == "semua" and 30 or 44, 17), BackgroundColor3 = T.CardSoft, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Text, Text = bm.lbl, Parent = lbBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+		bindClick(b, function()
+			C.ngamenBoardMode = bm.id; F.saveConfig(); F.syncControls()
+			pcall(F.renderNgamenTab, true)
+		end)
+		UI.ngamenBoardBtns[bm.id] = b
+	end
+	local btnPlaySong = New("TextButton", { Size = UDim2.fromOffset(52, 17), BackgroundColor3 = T.Lime, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 8, TextColor3 = T.Ink, Text = "KEJAR!", Parent = lbBtns }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+	bindClick(btnPlaySong, function()
+		local sid = ST.ngamen.selectedSongId or ST.ngamen.lastSongId
+		if sid then F.playOsuSongNow(sid) else F.notify("Auto Ngamen", "Pilih lagu di Playlist kiri dulu!", 3) end
+	end)
+
+	UI.ngamenBoardGapLbl = New("TextLabel", { Position = UDim2.fromOffset(7, 21), Size = UDim2.new(1, -14, 0, 14), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Cyan, Text = "Rekor: BELUM MAIN | Target #10: - | #1: -", Parent = lbCard })
+	UI.ngamenBoardScroll = New("ScrollingFrame", { Position = UDim2.fromOffset(5, 37), Size = UDim2.new(1, -10, 1, -41), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = T.Amber, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = lbCard }, { New("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }) })
 
 	UI.ngamenLogLbl = New("TextLabel", {
-		Position = UDim2.fromOffset(10, 138), Size = UDim2.new(1, -20, 1, -146), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.18, BorderSizePixel = 0,
-		Font = Enum.Font.Code, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = Color3.fromRGB(195, 225, 255),
-		Text = "Log Auto Ngamen siap. Nyalakan switch & mulai lagu di game.", Parent = rightCard,
-	}, { New("UICorner", { CornerRadius = UDim.new(0, 8) }), New("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }) })
+		AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 8, 1, -6), Size = UDim2.new(1, -16, 0, 60), BackgroundColor3 = T.BgDeep, BackgroundTransparency = 0.18, BorderSizePixel = 0,
+		Font = Enum.Font.Code, TextSize = 8, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = Color3.fromRGB(195, 225, 255),
+		Text = "Log Auto Ngamen v6.4 siap.", Parent = rightCard,
+	}, { New("UICorner", { CornerRadius = UDim.new(0, 7) }), New("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }) })
 end
 
-function F.renderNgamenTab()
+function F.renderNgamenTab(forceLists)
 	local ng = ST.ngamen
 	local st = ng.session
+	local now = os.clock()
+
 	if UI.ngamenStatusLbl and UI.ngamenStatusLbl.Parent then
 		UI.ngamenStatusLbl.Text = "Status: " .. tostring(C.autoNgamen and ng.status or "MATI (aktifkan switch di kiri)")
 		UI.ngamenStatusLbl.TextColor3 = (C.autoNgamen and (st or ng.nativeAutoOn)) and T.Green or (C.autoNgamen and T.Amber or T.Muted)
@@ -4578,25 +4939,150 @@ function F.renderNgamenTab()
 			local dur = tonumber(l.dur) or 0
 			local total = #st.daftar
 			local done = math.min(total, math.max(0, (tonumber(st.iLewat) or ng.scanIdx) - 1))
-			UI.ngamenStatsLbl.Text = ("Lagu   : %s (BPM %.0f • Lv.%s) [%s]\nProgres: %d/%d not (%.1fd / %.0fd)\nHasil  : PAS %d | OKE %d | MISS %d\nCombo  : %d (Max %d) | Skor: %d | Uang: %s"):format(
-				tostring(l.judul or "-"), tonumber(l.bpm) or 0, tostring(st.tingkat or l.tingkat or 1),
-				ng.nativeAutoOn and "NATIVE SS" or (C.ngamenMode == "natural" and "NATURAL" or "FALLBACK"),
-				done, total, jam, dur,
-				tonumber(st.pas) or 0, tonumber(st.oke) or 0, tonumber(st.meleset) or 0,
-				tonumber(st.combo) or 0, tonumber(st.comboMaks) or 0, tonumber(st.skor) or 0,
-				F.formatRp(tonumber(st.uang) or 0)
+			local pas, oke, miss = tonumber(st.pas) or 0, tonumber(st.oke) or 0, tonumber(st.meleset) or 0
+			local totN = pas + oke + miss
+			local liveAcc = totN > 0 and ((pas * 300 + oke * 100) / (totN * 300) * 100) or 100
+			UI.ngamenStatsLbl.Text = ("Lagu   : %s (Lv.%s • %.1f%%) [%s]\nProgres: %d/%d (%.0f/%.0fd) | PAS %d OKE %d MISS %d\nCombo  : x%d (Max %d) | Skor: %s | %s"):format(
+				tostring(l.judul or "-"), tostring(st.tingkat or l.tingkat or 1), liveAcc,
+				ng.nativeAutoOn and "NATIVE SS" or (("%.0f%%"):format(tonumber(C.ngamenAccuracyPct) or 100)),
+				done, total, jam, dur, pas, oke, miss,
+				tonumber(st.combo) or 0, tonumber(st.comboMaks) or 0,
+				F.formatScoreDot(tonumber(st.skor) or 0), F.formatRp(tonumber(st.uang) or 0)
 			)
 		else
 			local lp = S.LocalPlayer
 			local char = lp and lp.Character
 			local alat = char and char:GetAttribute("Ngamen")
-			UI.ngamenStatsLbl.Text = ("Engine : %s\nAlat   : %s | Mode Osu: %s\nClassic: %d beat PAS | Total Hit: %d\nRemote : %s"):format(
-				tostring(ng.engineLabel),
+			UI.ngamenStatsLbl.Text = ("Engine : %s | Anti-Hide: %s\nAlat   : %s | Osu: %s | Target: %.1f%%\nClassic: %d PAS | Remote: %s"):format(
+				tostring(ng.engineLabel), C.ngamenKeepGui and "ON" or "OFF",
 				tostring(alat or (lp and lp:GetAttribute("NgamenPakai")) or "-"),
-				tostring(ng.osuMode or "Idle"),
-				ng.classicHits, ng.totalHits,
-				F.getNgamenRemote() and "Remotes.Ngamen SIAP" or "Belum ditemukan"
+				tostring(ng.osuMode or "Idle"), tonumber(C.ngamenAccuracyPct) or 100,
+				ng.classicHits, F.getNgamenRemote() and "SIAP" or "Belum"
 			)
+		end
+	end
+
+	-- Refresh Playlist Lagu & Papan Skor tiap lagu (throttle 1.2d kecuali forceLists)
+	if not forceLists and (now - ng.lastSongUiRefresh) < 1.2 then
+		ST.dirtyTabs.ngamen = false
+		return
+	end
+	ng.lastSongUiRefresh = now
+
+	local songs = F.getOsuSongList()
+	if not ng.selectedSongId and #songs > 0 then
+		ng.selectedSongId = tonumber(songs[1].id)
+	end
+
+	-- 1. Render Playlist Lagu (Row Pooling aman Mobile Touch)
+	if UI.ngamenPlaylistHdrLbl and UI.ngamenPlaylistHdrLbl.Parent then
+		UI.ngamenPlaylistHdrLbl.Text = ("PLAYLIST LAGU (%d/%d dipilih)"):format(type(C.ngamenPlaylist) == "table" and #C.ngamenPlaylist or 0, #songs)
+	end
+	if UI.ngamenSongListBox and UI.ngamenSongListBox.Parent then
+		for i, lg in ipairs(songs) do
+			local row = UI.ngamenSongRows[i]
+			if not row then
+				local f = New("Frame", { LayoutOrder = i, Size = UDim2.new(1, 0, 0, 24), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.4, BorderSizePixel = 0, Parent = UI.ngamenSongListBox }, { New("UICorner", { CornerRadius = UDim.new(0, 6) }) })
+				local chk = New("TextButton", { Position = UDim2.fromOffset(3, 2), Size = UDim2.fromOffset(20, 20), BackgroundColor3 = T.Card, BorderSizePixel = 0, Font = Enum.Font.GothamBlack, TextSize = 10, TextColor3 = T.Muted, Text = "", Parent = f }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+				local sel = New("TextButton", { Position = UDim2.fromOffset(26, 0), Size = UDim2.new(1, -28, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 9, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "", Parent = f })
+				row = { frame = f, chk = chk, sel = sel, songId = nil }
+				bindClick(chk, function()
+					if not row.songId then return end
+					local added = F.toggleSongInPlaylist(row.songId)
+					F.pushNgamenLog((added and "+ Playlist: " or "- Playlist: ") .. tostring(row.judul or row.songId))
+					pcall(F.renderNgamenTab, true)
+				end)
+				bindClick(sel, function()
+					if not row.songId then return end
+					ST.ngamen.selectedSongId = row.songId
+					pcall(F.renderNgamenTab, true)
+				end)
+				UI.ngamenSongRows[i] = row
+			end
+			local sid = tonumber(lg.id)
+			local allowed = F.isSongAllowed(lg)
+			local inPl = F.isSongInPlaylist(sid)
+			local isSel = (tonumber(ng.selectedSongId) == sid)
+			local mySkor, myHuruf = F.getMySongRecord(lg, C.ngamenBoardMode == "musim")
+			local recTxt = mySkor and (F.formatScoreDot(mySkor) .. (myHuruf and (" " .. tostring(myHuruf)) or "")) or "Belum"
+			local stars = string.rep("*", math.clamp(tonumber(lg.tingkat) or 1, 1, 3))
+			row.songId = sid
+			row.judul = lg.judul
+			row.frame.Visible = true
+			row.frame.BackgroundColor3 = isSel and Color3.fromRGB(58, 72, 118) or T.CardSoft
+			row.frame.BackgroundTransparency = isSel and 0.12 or 0.48
+			row.chk.BackgroundColor3 = not allowed and Color3.fromRGB(55, 36, 48) or (inPl and T.Lime or T.Card)
+			row.chk.TextColor3 = not allowed and T.Red or (inPl and T.Ink or T.Muted)
+			row.chk.Text = not allowed and "X" or (inPl and "V" or "")
+			row.sel.TextColor3 = not allowed and T.Muted or (isSel and T.Lime or T.Text)
+			row.sel.Text = ("%d. %s [%s • %s%s] • %s"):format(
+				i, tostring(lg.judul or sid), stars, F.formatDurMMSS(lg.dur),
+				lg.boombox and " • BB" or "", recTxt
+			)
+		end
+		for i = #songs + 1, #UI.ngamenSongRows do
+			UI.ngamenSongRows[i].frame.Visible = false
+		end
+	end
+
+	-- 2. Render PAPAN SKOR Top 10 untuk lagu terpilih (ng.selectedSongId)
+	local selSong = nil
+	for _, lg in ipairs(songs) do
+		if tonumber(lg.id) == tonumber(ng.selectedSongId) then selSong = lg; break end
+	end
+	if UI.ngamenBoardTitleLbl and UI.ngamenBoardTitleLbl.Parent then
+		local useSeason = (C.ngamenBoardMode == "musim")
+		UI.ngamenBoardTitleLbl.Text = "PAPAN SKOR: " .. tostring(selSong and selSong.judul or "-")
+		local entries, myRank = F.readSongLeaderboard(selSong and selSong.id, useSeason)
+		local mySkor, myHuruf = selSong and F.getMySongRecord(selSong, useSeason) or nil, nil
+		local top1 = entries[1] and (tonumber(entries[1].nilai or entries[1].skor) or 0) or 0
+		local top10 = entries[math.min(10, #entries)] and (tonumber(entries[math.min(10, #entries)].nilai or entries[math.min(10, #entries)].skor) or 0) or 0
+		if UI.ngamenBoardGapLbl and UI.ngamenBoardGapLbl.Parent then
+			local recStr = mySkor and (F.formatScoreDot(mySkor) .. (myHuruf and (" (" .. myHuruf .. ")") or "")) or "BELUM MAIN"
+			local rankStr = myRank and ("#" .. tostring(myRank)) or "Belum Top 10"
+			local gap10 = math.max(0, top10 - (mySkor or 0))
+			UI.ngamenBoardGapLbl.Text = ("Kamu: %s [%s] | #10: %s (+%s) | #1: %s"):format(
+				recStr, rankStr, top10 > 0 and F.formatScoreDot(top10) or "-",
+				top10 > 0 and F.formatScoreDot(gap10) or "0", top1 > 0 and F.formatScoreDot(top1) or "-"
+			)
+		end
+		if UI.ngamenBoardScroll and UI.ngamenBoardScroll.Parent then
+			local myUid = S.LocalPlayer and S.LocalPlayer.UserId
+			local count = math.min(10, #entries)
+			for i = 1, math.max(count, 1) do
+				local br = UI.ngamenBoardRows[i]
+				if not br then
+					local rf = New("Frame", { LayoutOrder = i, Size = UDim2.new(1, 0, 0, 18), BackgroundColor3 = T.CardSoft, BackgroundTransparency = 0.5, BorderSizePixel = 0, Parent = UI.ngamenBoardScroll }, { New("UICorner", { CornerRadius = UDim.new(0, 5) }) })
+					local lft = New("TextLabel", { Position = UDim2.fromOffset(6, 0), Size = UDim2.new(0.68, -6, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 9, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Text, Text = "", Parent = rf })
+					local rgt = New("TextLabel", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 0), Size = UDim2.new(0.32, -4, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = T.Amber, Text = "", Parent = rf })
+					br = { frame = rf, left = lft, right = rgt }
+					UI.ngamenBoardRows[i] = br
+				end
+				if count == 0 and i == 1 then
+					br.frame.Visible = true
+					br.frame.BackgroundColor3 = T.CardSoft
+					br.frame.BackgroundTransparency = 0.65
+					br.left.TextColor3 = T.Muted
+					br.left.Text = "Belum ada data Papan Skor untuk lagu ini."
+					br.right.Text = ""
+				elseif i <= count then
+					local e = entries[i]
+					local isMe = (tonumber(e.id) == myUid)
+					local val = tonumber(e.nilai or e.skor) or 0
+					br.frame.Visible = true
+					br.frame.BackgroundColor3 = isMe and Color3.fromRGB(36, 82, 54) or (i <= 3 and Color3.fromRGB(58, 48, 28) or T.CardSoft)
+					br.frame.BackgroundTransparency = isMe and 0.15 or (i <= 3 and 0.35 or 0.55)
+					br.left.TextColor3 = isMe and T.Lime or (i == 1 and T.Amber or (i == 2 and Color3.fromRGB(220, 230, 245) or (i == 3 and Color3.fromRGB(240, 175, 115) or T.Text)))
+					br.left.Text = ("#%d %s%s"):format(i, tostring(e.nama or e.name or ("User" .. tostring(e.id or "?"))), isMe and " (KAMU)" or "")
+					br.right.TextColor3 = isMe and T.Lime or T.Amber
+					br.right.Text = F.formatScoreDot(val)
+				else
+					br.frame.Visible = false
+				end
+			end
+			for i = math.max(count, 1) + 1, #UI.ngamenBoardRows do
+				UI.ngamenBoardRows[i].frame.Visible = false
+			end
 		end
 	end
 	ST.dirtyTabs.ngamen = false
@@ -4700,7 +5186,18 @@ end
 
 function F.buildUI()
 	UI.blur = New("BlurEffect", { Name = "FlopAI_GlassBlur", Size = C.glassBlur, Enabled = true, Parent = S.Lighting })
-	UI.gui  = New("ScreenGui", { Name = "FlopAI_GlassTerminal", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 50, Parent = F.getGuiParent() })
+	UI.gui  = New("ScreenGui", { Name = "FlopAI_GlassTerminal", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 100, Parent = F.getGuiParent() })
+	-- Anti-Hide UI saat NgamenOsuUI menjalankan matikanHud()
+	ST.conns[#ST.conns + 1] = UI.gui:GetPropertyChangedSignal("Enabled"):Connect(function()
+		if ST.alive and C.ngamenKeepGui and UI.gui and UI.gui.Parent and not UI.gui.Enabled then
+			task.defer(function()
+				if ST.alive and C.ngamenKeepGui and UI.gui and UI.gui.Parent then
+					UI.gui.Enabled = true
+				end
+			end)
+		end
+	end)
+	task.defer(F.protectGuiFromOsu)
 
 	UI.dockBtn = New("TextButton", {
 		Name = "FlopAIDock", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
@@ -5317,7 +5814,7 @@ function F.refreshAllUI(forceAll)
 		ST.dirtyTabs.auto = true
 	end
 	if forceAll or ST.activePage == "ngamen" then
-		local okN, errN = pcall(F.renderNgamenTab)
+		local okN, errN = pcall(F.renderNgamenTab, true)
 		if not okN then F.pushLog("Ngamen UI err: " .. tostring(errN)) end
 	else
 		ST.dirtyTabs.ngamen = true
@@ -5706,9 +6203,9 @@ if not okBuild then
 	return
 end
 
-print("[FlopAI] Pure FLOP Physics + 100% Synced Auto Ngamen v6.3 (Native Osu SS + Classic Beat-Sync) loaded!")
-F.pushLog("Terminal v6.3 aktif — Fisika FLOP + Auto Ngamen Native Osu & Classic Beat-Sync siap...")
-F.notify("FLOP Smart AI v6.3", "Aktif! Auto Ngamen Native Osu (SS) + Classic Beat-Sync siap.", 4)
+print("[FlopAI] Pure FLOP Physics + Auto Ngamen v6.4 (Playlist + Papan Skor + Custom % + Anti-Hide UI) loaded!")
+F.pushLog("Terminal v6.4 aktif — Fisika FLOP + Auto Ngamen Playlist, Papan Skor & Custom Akurasi siap...")
+F.notify("FLOP Smart AI v6.4", "Aktif! Auto Ngamen Playlist, Papan Skor, Custom % & Anti-Hide UI siap.", 4)
 
 -- Timer 60d berbasis RunService.Heartbeat (anti-beku, 0 Tween, 0.5d throttle, otomatis putus saat close)
 do
