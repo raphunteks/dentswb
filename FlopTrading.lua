@@ -155,8 +155,9 @@ local C = {
 	autoGelasBola      = false,
 	gelasAutoLanjut    = true,
 
-	-- Visual, Tema & Font v7.0
-	uiTheme            = "dark",        -- "dark" (Blue-Cyan Soft Dark) | "light" (Blue-Cyan Soft Light)
+	-- Visual, Tema & Font v7.1
+	uiTheme            = "light",       -- Default: "light" (Blue-Cyan Soft Light) | "dark" (Blue-Cyan Soft Dark)
+	themeVer           = 2,
 	uiFont             = "fredoka",     -- "fredoka" | "gotham" | "nunito" | "ubuntu" | "source" | "code"
 	glassBlur          = 8,
 	glassAlpha         = 0.12,
@@ -214,40 +215,40 @@ local ASSET_COLORS = {
 
 local THEMES = {
 	dark = {
-		BgDeep   = Color3.fromRGB(10, 17, 30),
-		Glass    = Color3.fromRGB(15, 25, 44),
-		Card     = Color3.fromRGB(21, 34, 58),
-		CardSoft = Color3.fromRGB(29, 46, 76),
-		Stroke   = Color3.fromRGB(72, 185, 245),
-		Text     = Color3.fromRGB(240, 248, 255),
-		Muted    = Color3.fromRGB(148, 176, 212),
-		Lime     = Color3.fromRGB(56, 206, 250),   -- Blue-Cyan Soft Dark accent
-		Cyan     = Color3.fromRGB(112, 224, 255),
-		Green    = Color3.fromRGB(52, 211, 153),
-		Red      = Color3.fromRGB(248, 113, 113),
-		Amber    = Color3.fromRGB(251, 191, 36),
-		Purple   = Color3.fromRGB(167, 139, 250),
-		Ink      = Color3.fromRGB(9, 18, 32),      -- Kontras tinggi di atas tombol aksen terang
-		CodeBg   = Color3.fromRGB(14, 24, 42),
-		CodeText = Color3.fromRGB(196, 232, 255),
+		BgDeep   = Color3.fromRGB(14, 30, 52),     -- Blue-Cyan Soft Dark (ocean soft, bukan hitam pekat)
+		Glass    = Color3.fromRGB(20, 44, 74),
+		Card     = Color3.fromRGB(26, 56, 92),
+		CardSoft = Color3.fromRGB(36, 74, 118),
+		Stroke   = Color3.fromRGB(98, 214, 255),
+		Text     = Color3.fromRGB(242, 250, 255),
+		Muted    = Color3.fromRGB(172, 214, 242),
+		Lime     = Color3.fromRGB(96, 224, 255),   -- Soft Light Blue-Cyan accent
+		Cyan     = Color3.fromRGB(142, 236, 255),
+		Green    = Color3.fromRGB(68, 224, 168),
+		Red      = Color3.fromRGB(252, 128, 128),
+		Amber    = Color3.fromRGB(253, 204, 64),
+		Purple   = Color3.fromRGB(182, 158, 255),
+		Ink      = Color3.fromRGB(10, 24, 44),     -- Navy gelap kontras >11:1 di atas tombol soft-cyan
+		CodeBg   = Color3.fromRGB(16, 36, 62),
+		CodeText = Color3.fromRGB(206, 240, 255),
 	},
 	light = {
-		BgDeep   = Color3.fromRGB(230, 244, 253),  -- Blue-Cyan Soft Light
-		Glass    = Color3.fromRGB(242, 249, 255),
+		BgDeep   = Color3.fromRGB(224, 242, 254),  -- Blue-Cyan Soft Light (Default)
+		Glass    = Color3.fromRGB(238, 248, 255),
 		Card     = Color3.fromRGB(255, 255, 255),
-		CardSoft = Color3.fromRGB(214, 236, 251),
-		Stroke   = Color3.fromRGB(110, 185, 232),
-		Text     = Color3.fromRGB(14, 30, 54),     -- Navy gelap (kontras >12:1, anti tertimbun!)
-		Muted    = Color3.fromRGB(58, 88, 122),    -- Slate biru gelap (kontras >6:1)
-		Lime     = Color3.fromRGB(2, 110, 174),    -- Ocean Blue-Cyan (kontras 5.58:1 dengan Ink putih!)
+		CardSoft = Color3.fromRGB(206, 234, 252),
+		Stroke   = Color3.fromRGB(96, 182, 236),
+		Text     = Color3.fromRGB(12, 30, 56),     -- Navy gelap (kontras >13:1, anti tertimbun!)
+		Muted    = Color3.fromRGB(48, 82, 118),    -- Ocean slate gelap (kontras >7:1)
+		Lime     = Color3.fromRGB(2, 110, 174),    -- Ocean Blue-Cyan (kontras 5.46:1 dengan Ink putih!)
 		Cyan     = Color3.fromRGB(3, 105, 161),
 		Green    = Color3.fromRGB(5, 150, 105),
 		Red      = Color3.fromRGB(220, 38, 38),
 		Amber    = Color3.fromRGB(180, 83, 9),
 		Purple   = Color3.fromRGB(109, 40, 217),
 		Ink      = Color3.fromRGB(255, 255, 255),  -- Putih bersih di atas tombol ocean-cyan
-		CodeBg   = Color3.fromRGB(222, 239, 252),
-		CodeText = Color3.fromRGB(16, 42, 74),
+		CodeBg   = Color3.fromRGB(218, 238, 252),
+		CodeText = Color3.fromRGB(14, 40, 72),
 	},
 }
 
@@ -261,7 +262,7 @@ local FONT_PRESETS = {
 }
 
 local T = {}
-for k, v in pairs(THEMES.dark) do T[k] = v end
+for k, v in pairs(THEMES.light) do T[k] = v end
 
 local ST = {
 	alive            = true,
@@ -387,8 +388,10 @@ local ST = {
 		lastCheck = 0, busy = false, status = "Siap", logs = {}, lastUiRefresh = 0,
 	},
 	gelas            = {
-		remote = nil, appDropFn = nil, appState = nil, appXUpIdx = nil, appHoldUpIdx = nil,
-		appModeUpIdx = nil, drops = 0, lastScan = 0, lastDrop = 0,
+		remote = nil, data = nil, appDropFn = nil, appState = nil, readerFn = nil,
+		upSim = nil, upMode = nil, upT1 = nil, upT2 = nil, upCd = nil, upX = nil,
+		curT = 1, nextT = 1, lastMode = "awal", lastPlan = "-", lastAimX = 180,
+		drops = 0, lastScan = 0, lastDrop = 0, lastStep = 0, lastStartTry = 0,
 		status = "MATI", logs = {}, lastUiRefresh = 0,
 	},
 	rebirth          = {
@@ -734,8 +737,14 @@ function F.loadConfig()
 		if type(sv[k]) == "number" then C[k] = math.clamp(sv[k], b[1], b[2]) end
 	end
 	C.ngamenMode = (C.ngamenAccuracyPct >= 99.95) and "perfect" or "natural"
+	-- Migrasi 1x default tema ke Light Blue-Cyan Soft (setelah itu pilihan user 100% disimpan)
+	if (tonumber(sv and sv.themeVer) or 0) < 2 then
+		C.uiTheme = "light"
+		C.themeVer = 2
+		F.saveConfig()
+	end
 	-- Sinkronkan palet awal T sesuai C.uiTheme sebelum UI dibangun!
-	local pal = THEMES[C.uiTheme] or THEMES.dark
+	local pal = THEMES[C.uiTheme] or THEMES.light
 	for tk, tv in pairs(pal) do T[tk] = tv end
 end
 
@@ -1383,7 +1392,7 @@ function F.pushWebSnapshot()
 		bot = {
 			autoTrade = C.autoTrade, paperTrade = C.paperTrade, noSellAtLoss = C.noSellAtLoss,
 			stylePreset = C.stylePreset, sisaDetik = F.getSisaDetik(), currentJam = ST.currentJam,
-			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v7.0",
+			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v7.1",
 		},
 		holdings = holdings, market = market, history = history, news = news, sultanBoard = sultan,
 		hermes = {
@@ -5198,91 +5207,495 @@ function F.stepAutoTasUpgrade(now)
 	end)
 end
 
--- === 8. AUTO GELAS BOLA (Suika Merge AI di HP) ===
-function F.stepAutoGelasBola(now)
+-- === 8. AUTO GELAS BOLA (100% Synced GelasBolaApp + Suika Physics Merge AI) ===
+local GELAS_BALL_FALLBACK = {
+	[1]  = { nama = "Merah",   r = 12, tingkat = 1 },
+	[2]  = { nama = "Jingga",  r = 16, tingkat = 2 },
+	[3]  = { nama = "Kuning",  r = 21, tingkat = 3 },
+	[4]  = { nama = "Hijau",   r = 36, tingkat = 4 },
+	[5]  = { nama = "Biru",    r = 25, tingkat = 5 },
+	[6]  = { nama = "Ungu",    r = 30, tingkat = 6 },
+	[7]  = { nama = "Pelangi", r = 44, tingkat = 7 },
+}
+
+function F.getGelasBallInfo(tIdx)
+	local gd = getModuleCached(ST.gelas, "data", "GelasBolaData")
+	if gd and type(gd.BOLA) == "table" and gd.BOLA[tIdx] then
+		local b = gd.BOLA[tIdx]
+		return tostring(b.nama or b.id or ("Bola #" .. tostring(tIdx))), tonumber(b.r) or 18, tonumber(b.tingkat) or tIdx
+	end
+	local fb = GELAS_BALL_FALLBACK[tIdx]
+	if fb then return fb.nama, fb.r, fb.tingkat end
+	return "Kristal #" .. tostring(tIdx), 44, math.min(11, tonumber(tIdx) or 8)
+end
+
+local function isGelasSimTable(v)
+	return type(v) == "table"
+		and type(rawget(v, "bola")) == "table"
+		and type(rawget(v, "sGelas")) == "number"
+		and type(rawget(v, "yJatuh")) == "number"
+		and type(rawget(v, "dinding")) == "table"
+end
+
+local function isGelasModeStr(v)
+	return v == "awal" or v == "minta" or v == "main" or v == "tawar" or v == "selesai"
+end
+
+-- Temukan closure asli GelasBolaApp (v_u_429 / GelasBolaUji / Sentuh.InputBegan) agar selalu membaca sim v_u_214 LIVE tiap ronde
+function F.bindGelasBolaApp()
 	local gl = ST.gelas
-	if not C.autoGelasBola then return end
-	if not gl.appDropFn and (now - gl.lastScan) >= 1.5 then
-		gl.lastScan = now
-		local getgcFn = (type(getgc) == "function") and getgc or nil
-		local getupFn = (type(debug) == "table" and type(debug.getupvalues) == "function" and debug.getupvalues)
-			or (type(getupvalues) == "function" and getupvalues)
-		if getgcFn and getupFn then
-			local okF, fns = pcall(getgcFn, false)
-			if okF and type(fns) == "table" then
-				for i = 1, #fns do
-					local fn = fns[i]
-					if type(fn) == "function" then
-						local okU, ups = pcall(getupFn, fn)
-						if okU and type(ups) == "table" then
-							local simT, modeIdx, holdIdx, xIdx = nil, nil, nil, nil
-							for k, v in pairs(ups) do
-								if type(v) == "table" and type(rawget(v, "bola")) == "table" and type(rawget(v, "jatuhkan")) == "function" then
-									simT = v
-								elseif v == "main" or v == "menu" or v == "selesai" or v == "tawar" then
-									modeIdx = k
-								end
-							end
-							if simT and modeIdx then
-								-- Cari index v_u_216 (tier integer 1..11) dan v_u_218 (drop X float dalam xMin..xMaks)
-								for k, v in pairs(ups) do
-									if type(v) == "number" then
-										if v >= (simT.xMin or 50) - 20 and v <= (simT.xMaks or 400) + 20 and k ~= modeIdx then
-											xIdx = k
-										elseif v >= 1 and v <= 11 and math.floor(v) == v and not holdIdx then
-											holdIdx = k
-										end
-									end
-								end
-								gl.appDropFn = fn; gl.appState = simT; gl.appModeUpIdx = modeIdx
-								gl.appHoldUpIdx = holdIdx; gl.appXUpIdx = xIdx
-								F.pushModLog(gl, "Terhubung ke GelasBolaApp (Suika AI siap)!", UI.gelasLogLbl)
-								break
-							end
-						end
+	local getupAll = (type(debug) == "table" and type(debug.getupvalues) == "function" and debug.getupvalues)
+		or (type(getupvalues) == "function" and getupvalues)
+	if not getupAll then return false end
+
+	local function inspectFn(fn)
+		if type(fn) ~= "function" then return false end
+		local okU, ups = pcall(getupAll, fn)
+		if not okU or type(ups) ~= "table" then return false end
+		local simIdx, modeIdx, simRef, xIdx, cdIdx, t1Idx, t2Idx, dropFnRef = nil, nil, nil, nil, nil, nil, nil, nil
+		local intNums = {}
+		local nowClk = os.clock()
+		for k, v in pairs(ups) do
+			if isGelasSimTable(v) then
+				simIdx = k; simRef = v
+			elseif isGelasModeStr(v) then
+				modeIdx = k
+			elseif type(v) == "function" and v ~= fn then
+				-- Cek apakah upvalue ini adalah v_u_429 (fungsi drop utama)
+				local okS, subU = pcall(getupAll, v)
+				if okS and type(subU) == "table" then
+					local hasSim, hasMode, hasData = false, false, false
+					for _, sv in pairs(subU) do
+						if isGelasSimTable(sv) then hasSim = true
+						elseif isGelasModeStr(sv) then hasMode = true
+						elseif type(sv) == "table" and type(rawget(sv, "BOLA")) == "table" and type(rawget(sv, "MUNCUL")) == "table" then hasData = true end
 					end
+					if hasSim and hasMode and hasData then dropFnRef = v end
+				end
+			end
+		end
+		if not simIdx then return false end
+		local targetFn = dropFnRef or fn
+		local targetUps = ups
+		if dropFnRef then
+			local okD, du = pcall(getupAll, dropFnRef)
+			if okD and type(du) == "table" then
+				targetUps = du; simIdx = nil; modeIdx = nil
+				for k, v in pairs(du) do
+					if isGelasSimTable(v) then simIdx = k; simRef = v
+					elseif isGelasModeStr(v) then modeIdx = k end
+				end
+			end
+		end
+		if not simIdx or not modeIdx then return false end
+		for k, v in pairs(targetUps) do
+			if type(v) == "number" then
+				if math.abs(v - nowClk) < 36000 and v > 5 and (not cdIdx or math.abs(v - nowClk) < math.abs(targetUps[cdIdx] - nowClk)) then
+					-- Cooldown v_u_219 adalah timestamp os.clock() (dekat dengan nowClk)
+					if math.abs(v - nowClk) < 600 then cdIdx = k end
+				end
+				if v >= 40 and v <= 340 and math.abs(v - nowClk) > 2 then
+					xIdx = k
+				elseif v >= 1 and v <= 19 and math.floor(v) == v then
+					table.insert(intNums, k)
+				end
+			end
+		end
+		table.sort(intNums)
+		-- Di v_u_429 (dump_GelasBolaApp:1878): v_u_216 (t1) selalu muncul lebih awal daripada v_u_217 (t2)
+		if #intNums >= 1 then t1Idx = intNums[1] end
+		if #intNums >= 2 then t2Idx = intNums[2] end
+
+		gl.readerFn = targetFn
+		gl.appDropFn = dropFnRef or targetFn
+		gl.appState = simRef
+		gl.upSim = simIdx; gl.upMode = modeIdx; gl.upT1 = t1Idx; gl.upT2 = t2Idx; gl.upCd = cdIdx; gl.upX = xIdx
+		F.pushModLog(gl, "Terhubung ke GelasBolaApp (Live Sim + Native Drop siap)!", UI.gelasLogLbl)
+		return true
+	end
+
+	-- 1. Jalur tercepat: AttributeChangedSignal("GelasBolaUji") milik GelasBolaApp
+	local getConns = (type(getconnections) == "function") and getconnections or nil
+	if getConns and S.LocalPlayer then
+		local okC, conns = pcall(getConns, S.LocalPlayer:GetAttributeChangedSignal("GelasBolaUji"))
+		if okC and type(conns) == "table" then
+			for _, cn in ipairs(conns) do
+				if cn and type(cn.Function) == "function" and inspectFn(cn.Function) then return true end
+			end
+		end
+		-- 2. Jalur cadangan: Sentuh.InputBegan di PlayerGui.HpGui
+		local pg = S.LocalPlayer:FindFirstChild("PlayerGui")
+		local hpGui = pg and pg:FindFirstChild("HpGui")
+		local layar = hpGui and hpGui:FindFirstChild("HP") and hpGui.HP:FindFirstChild("Layar")
+		local gb = layar and (layar:FindFirstChild("GelasBola") or (layar:FindFirstChild("AppGelasBola") and layar.AppGelasBola:FindFirstChild("GelasBola")))
+		local sentuh = gb and gb:FindFirstChild("Sentuh")
+		if sentuh then
+			local okS, sConns = pcall(getConns, sentuh.InputBegan)
+			if okS and type(sConns) == "table" then
+				for _, cn in ipairs(sConns) do
+					if cn and type(cn.Function) == "function" and inspectFn(cn.Function) then return true end
 				end
 			end
 		end
 	end
 
-	if not gl.appDropFn or not gl.appState then
-		gl.status = "Buka app Gelas Bola di HP lalu klik MULAI!"
-		return
-	end
-	if (now - gl.lastDrop) < 0.65 then return end
-	local getupVal = (type(debug) == "table" and type(debug.getupvalue) == "function" and debug.getupvalue) or getupvalue
-	local setupVal = (type(debug) == "table" and type(debug.setupvalue) == "function" and debug.setupvalue) or setupvalue
-	if not getupVal then return end
-
-	local okM, mode = pcall(getupVal, gl.appDropFn, gl.appModeUpIdx)
-	if not okM or mode ~= "main" then
-		gl.status = "Gelas Bola status: " .. tostring(mode or "Idle") .. " (tekan MULAI di HP)"
-		return
-	end
-	local sim = gl.appState
-	if sim.selesai then gl.status = "Ronde selesai! Skor: " .. tostring(sim.skor or 0); return end
-
-	-- Pilih X terbaik: jatuhkan tepat di atas bola tier sama (merge instan!), atau tier terdekat
-	local curTier = gl.appHoldUpIdx and select(2, pcall(getupVal, gl.appDropFn, gl.appHoldUpIdx)) or 1
-	local xMin = (tonumber(sim.xMin) or 80) + 24
-	local xMaks = (tonumber(sim.xMaks) or 320) - 24
-	local bestX, bestY = (xMin + xMaks) * 0.5, math.huge
-	if type(sim.bola) == "table" then
-		for _, b in ipairs(sim.bola) do
-			if type(b) == "table" and not b.mati and b.t == curTier and tonumber(b.x) and tonumber(b.y) then
-				if b.y < bestY then bestY = b.y; bestX = math.clamp(b.x, xMin, xMaks) end
+	-- 3. Jalur terakhir: scan getgc(false) khusus fungsi v_u_429 (punya sim + mode + GelasBolaData)
+	local getgcFn = (type(getgc) == "function") and getgc or nil
+	if getgcFn then
+		local okG, fns = pcall(getgcFn, false)
+		if okG and type(fns) == "table" then
+			for i = 1, #fns do
+				local fn = fns[i]
+				if type(fn) == "function" then
+					local okU, ups = pcall(getupAll, fn)
+					if okU and type(ups) == "table" then
+						local hSim, hMode, hData = false, false, false
+						for _, v in pairs(ups) do
+							if isGelasSimTable(v) then hSim = true
+							elseif isGelasModeStr(v) then hMode = true
+							elseif type(v) == "table" and type(rawget(v, "BOLA")) == "table" and type(rawget(v, "MUNCUL")) == "table" then hData = true end
+						end
+						if hSim and hMode and hData and inspectFn(fn) then return true end
+					end
+				end
 			end
 		end
-		if bestY == math.huge then
-			bestX = xMin + math.random() * math.max(10, xMaks - xMin)
+	end
+	return false
+end
+
+-- Baca tipe bola jatuh saat ini langsung dari GUI BolaPenjatuh:GetAttribute("t") (100% akurat & kebal geser upvalue!)
+local function readLiveDropperGui()
+	local pg = S.LocalPlayer and S.LocalPlayer:FindFirstChild("PlayerGui")
+	local hpGui = pg and pg:FindFirstChild("HpGui")
+	local hp = hpGui and hpGui:FindFirstChild("HP")
+	local layar = hp and hp:FindFirstChild("Layar")
+	if not hp or not hp.Visible or not layar then return false, nil end
+	local gb = layar:FindFirstChild("GelasBola")
+	local appGB = layar:FindFirstChild("AppGelasBola")
+	local active = (gb ~= nil and gb.Visible) or (appGB ~= nil and appGB.Visible)
+	local root = gb or (appGB and appGB:FindFirstChild("GelasBola"))
+	local dunia = root and root:FindFirstChild("Dunia")
+	local bp = dunia and dunia:FindFirstChild("BolaPenjatuh")
+	local tAttr = bp and tonumber(bp:GetAttribute("t")) or nil
+	return active, tAttr
+end
+
+-- Simulasi Raycast Fisika Suika (GelasBolaFisika): cari kolom X terbaik -> Merge warna sama + Chain Combo + Anti-Tumpuk!
+function F.chooseBestGelasDropX(sim, curT, nextT)
+	local _, r, curTier = F.getGelasBallInfo(curT)
+	local xMin = (tonumber(sim.xMin) or 80) + r
+	local xMaks = (tonumber(sim.xMaks) or 280) - r
+	if type(sim.batasX) == "function" then
+		local okB, bx1, bx2 = pcall(sim.batasX, sim, curT)
+		if okB and tonumber(bx1) and tonumber(bx2) then xMin, xMaks = bx1, bx2 end
+	end
+	if xMaks <= xMin then return (xMin + xMaks) * 0.5, "TENGAH" end
+
+	local yDasar = 528 - 6 -- Y_DASAR - TEBAL
+	local yBibir = tonumber(sim.yBibir) or 220
+	local yJatuh = tonumber(sim.yJatuh) or (yBibir - 90)
+	local sGelas = tonumber(sim.sGelas) or 0.66
+	local xTengah = 180
+	local wMulut = 142 * sGelas - 6
+	local wDasar = 110 * sGelas - 6
+
+	-- Kumpulkan daftar bola aktif di dalam gelas
+	local balls = {}
+	local bigSideBias = 0
+	for _, b in ipairs(sim.bola or {}) do
+		if type(b) == "table" and not b.mati and tonumber(b.x) and tonumber(b.y) and tonumber(b.t) then
+			local _, br, bt = F.getGelasBallInfo(b.t)
+			local rad = tonumber(b.r) or br
+			table.insert(balls, { x = b.x, y = b.y, r = rad, t = b.t, tier = bt })
+			if b.t >= 4 then bigSideBias += (b.x - xTengah) * b.t end
 		end
 	end
-	if setupVal and gl.appXUpIdx then pcall(setupVal, gl.appDropFn, gl.appXUpIdx, bestX) end
-	local okD, dropped = pcall(gl.appDropFn)
-	if okD and dropped then
-		gl.lastDrop = now; gl.drops += 1
-		gl.status = ("Suika AI aktif • Skor %d • Drop #%d"):format(tonumber(sim.skor) or 0, gl.drops)
+
+	-- Bangun daftar kandidat X: 33 kolom merata + titik tengah & pinggir semua bola aktif (prioritas bola warna sama)
+	local cands = {}
+	local N_GRID = 33
+	for i = 0, N_GRID - 1 do
+		table.insert(cands, xMin + (xMaks - xMin) * (i / (N_GRID - 1)))
+	end
+	for _, b in ipairs(balls) do
+		table.insert(cands, math.clamp(b.x, xMin, xMaks))
+		if b.t == curT or math.abs(b.t - curT) == 1 then
+			local off = (r + b.r) * 0.62
+			table.insert(cands, math.clamp(b.x - off, xMin, xMaks))
+			table.insert(cands, math.clamp(b.x + off, xMin, xMaks))
+		end
+	end
+
+	-- Cek apakah titik (mx, my) hasil merge memicu chain combo ke bola tier berikutnya (curT+1, curT+2)
+	local function chainBonusAt(mx, my, baseT)
+		local bonus = 0
+		local nt1 = baseT + 1
+		local _, r1 = F.getGelasBallInfo(nt1)
+		for _, b2 in ipairs(balls) do
+			if b2.t == nt1 then
+				local d = math.sqrt((mx - b2.x) ^ 2 + (my - b2.y) ^ 2)
+				if d <= (r1 + b2.r + 20) then
+					bonus = math.max(bonus, 520 + nt1 * 80)
+					-- Cek chain tingkat-2 (curT+2)
+					local nt2 = nt1 + 1
+					local _, r2 = F.getGelasBallInfo(nt2)
+					local m2x, m2y = (mx + b2.x) * 0.5, (my + b2.y) * 0.5
+					for _, b3 in ipairs(balls) do
+						if b3.t == nt2 and math.sqrt((m2x - b3.x) ^ 2 + (m2y - b3.y) ^ 2) <= (r2 + b3.r + 24) then
+							bonus += 260 + nt2 * 50
+							break
+						end
+					end
+				end
+			end
+		end
+		return bonus
+	end
+
+	local bestX = (xMin + xMaks) * 0.5
+	local bestScore = -1e12
+	local bestPlan = "LEMBAH AMAN"
+
+	for _, cx in ipairs(cands) do
+		-- 1. Anti-meluap keras: jangan pernah jatuhkan di tempat terhalang!
+		local blocked = false
+		if type(sim.penghalang) == "function" then
+			local okP, blk = pcall(sim.penghalang, sim, curT, cx)
+			if okP and blk ~= nil then blocked = true end
+		end
+		if not blocked then
+			-- 2. Hitung tinggi jatuh sebenarnya (landY) terhadap lantai, dinding miring gelas, dan semua bola!
+			local landY = yDasar - r
+			local hitBall = nil
+			-- Batas dinding trapesium gelas (semakin ke bawah semakin menyempit)
+			local distCenter = math.abs(cx - xTengah)
+			if distCenter > (wDasar - r) and wMulut > wDasar then
+				local frac = math.clamp((wMulut - (distCenter + r)) / (wMulut - wDasar), 0, 1)
+				local wallY = yBibir + frac * (yDasar - yBibir)
+				if wallY < landY then landY = wallY end
+			end
+			for _, b in ipairs(balls) do
+				local dx = cx - b.x
+				local sumR = r + b.r
+				if math.abs(dx) < sumR then
+					local cy = b.y - math.sqrt(math.max(0, sumR * sumR - dx * dx))
+					if cy < landY then
+						landY = cy
+						hitBall = b
+					end
+				end
+			end
+
+			-- 3. Evaluasi skor taktis Suika
+			local sc = (landY - yBibir) * 1.85 -- Semakin dalam/rendah di gelas, semakin aman!
+			local plan = "LEMBAH AMAN"
+
+			-- Penalti keras bila mendekati bibir gelas (anti kalah meluap)
+			local marginTop = (landY - r) - yBibir
+			if marginTop < 60 then
+				sc -= (60 - marginTop) * 22
+			end
+
+			local merged = false
+			-- A. MERGE LANGSUNG (mendarat langsung di atas bola warna/tier SAMA!)
+			if hitBall and hitBall.t == curT then
+				merged = true
+				local cb = chainBonusAt((cx + hitBall.x) * 0.5, (landY + hitBall.y) * 0.5, curT)
+				sc += 1250 + curTier * 110 + cb - math.abs(cx - hitBall.x) * 1.6
+				plan = cb > 0 and "COMBO CHAIN!" or "MERGE LANGSUNG!"
+			else
+				-- B. MERGE SENTUH SAMPING (saat mendarat langsung menyentuh bola warna SAMA)
+				for _, b in ipairs(balls) do
+					if b.t == curT then
+						local d = math.sqrt((cx - b.x) ^ 2 + (landY - b.y) ^ 2)
+						if d <= (r + b.r + 6.5) then
+							merged = true
+							local cb = chainBonusAt((cx + b.x) * 0.5, (landY + b.y) * 0.5, curT)
+							sc += 1120 + curTier * 100 + cb
+							plan = cb > 0 and "COMBO SAMPING!" or "MERGE SAMPING!"
+							break
+						end
+					end
+				end
+			end
+
+			-- C. ROLL-MERGE (mendarat miring di bola lain lalu menggelinding menuju bola warna SAMA!)
+			if not merged and hitBall then
+				local rollDir = (cx >= hitBall.x) and 1 or -1
+				for _, b in ipairs(balls) do
+					if b.t == curT and (b.x - cx) * rollDir > 0 and math.abs(b.x - cx) <= (r + b.r + 36) and b.y >= landY - 10 then
+						sc += 420 + curTier * 45
+						plan = "GULING MERGE"
+						break
+					end
+				end
+			end
+
+			-- D. DEKAT TIER SEBELAHAN (+1 / -1 agar mudah memicu chain combo)
+			if not merged then
+				local bestAdj = 0
+				for _, b in ipairs(balls) do
+					local diff = math.abs(b.t - curT)
+					if diff == 1 then
+						local d = math.sqrt((cx - b.x) ^ 2 + (landY - b.y) ^ 2)
+						if d <= (r + b.r + 18) then
+							bestAdj = math.max(bestAdj, (b.t == curT + 1) and 220 or 150)
+						end
+					end
+				end
+				if bestAdj > 0 then
+					sc += bestAdj
+					if plan == "LEMBAH AMAN" then plan = "SUSUN TIER" end
+				end
+			end
+
+			-- E. ANTI-KUBUR BOLA KECIL (jangan menindih bola lebih kecil dengan bola lebih besar!)
+			if not merged then
+				if hitBall and hitBall.t < curT then
+					sc -= 360 + (curT - hitBall.t) * 65
+				end
+				for _, b in ipairs(balls) do
+					if b.t < curT and b.y > landY and math.abs(cx - b.x) < (r + b.r * 0.72) then
+						sc -= 150
+					end
+				end
+			end
+
+			-- F. SINERGI BOLA BERIKUTNYA (nextT == curT -> taruh di tempat terbuka agar drop selanjutnya langsung merge)
+			if not merged and nextT == curT and marginTop > 80 then
+				sc += 110
+			end
+
+			-- G. PIRAMIDA MONOTONIK (dorong bola besar ke satu sisi dominan agar gelas rapi)
+			if bigSideBias ~= 0 then
+				local preferRight = bigSideBias > 0
+				local normX = (cx - xTengah) / math.max(1, (xMaks - xMin) * 0.5)
+				if curT >= 4 then
+					sc += (preferRight and normX or -normX) * 28
+				else
+					sc += (preferRight and -normX or normX) * 14
+				end
+			end
+
+			if sc > bestScore then
+				bestScore = sc
+				bestX = cx
+				bestPlan = plan
+			end
+		end
+	end
+	return bestX, bestPlan
+end
+
+function F.stepAutoGelasBola(now)
+	local gl = ST.gelas
+	if not C.autoGelasBola then return end
+	if (now - gl.lastStep) < 0.14 then return end
+	gl.lastStep = now
+
+	local isOpen, guiCurT = readLiveDropperGui()
+	if not isOpen then
+		gl.status = "Buka HP > aplikasi Gelas Bola dulu!"
+		return
+	end
+
+	-- Bind ke closure asli GelasBolaApp bila belum terhubung
+	if not gl.readerFn and (now - gl.lastScan) >= 1.2 then
+		gl.lastScan = now
+		F.bindGelasBolaApp()
+	end
+
+	local getupVal = (type(debug) == "table" and type(debug.getupvalue) == "function" and debug.getupvalue) or getupvalue
+	local setupVal = (type(debug) == "table" and type(debug.setupvalue) == "function" and debug.setupvalue) or setupvalue
+
+	local sim, mode, curT, nextT, cd = nil, nil, guiCurT, nil, nil
+	if gl.readerFn and getupVal then
+		if gl.upSim then local ok, v = pcall(getupVal, gl.readerFn, gl.upSim); if ok and isGelasSimTable(v) then sim = v end end
+		if gl.upMode then local ok, v = pcall(getupVal, gl.readerFn, gl.upMode); if ok and type(v) == "string" then mode = v end end
+		if not curT and gl.upT1 then local ok, v = pcall(getupVal, gl.readerFn, gl.upT1); if ok and tonumber(v) then curT = tonumber(v) end end
+		if gl.upT2 then local ok, v = pcall(getupVal, gl.readerFn, gl.upT2); if ok and tonumber(v) then nextT = tonumber(v) end end
+		if gl.upCd then local ok, v = pcall(getupVal, gl.readerFn, gl.upCd); if ok and tonumber(v) then cd = tonumber(v) end end
+	end
+	if sim then gl.appState = sim else sim = gl.appState end
+	if mode then gl.lastMode = mode end
+	if curT then gl.curT = curT end
+	if nextT then gl.nextT = nextT end
+
+	-- Tangani popup Robux "LANJUT?" (tawar) -> tolak otomatis agar AMAN 0 Robux & klaim hadiah Rp!
+	if mode == "tawar" then
+		if (now - gl.lastStartTry) >= 0.8 then
+			gl.lastStartTry = now
+			pcall(function() S.LocalPlayer:SetAttribute("GelasBolaUji", "tolak") end)
+			gl.status = "Menolak lanjut Robux -> klaim hadiah Rp..."
+		end
+		return
+	end
+
+	-- Auto klik MAIN / LANJUTKAN / ULANG saat di layar awal atau selesai
+	if mode == "awal" or mode == "selesai" or (sim and sim.selesai) then
+		if C.gelasAutoLanjut and (now - gl.lastStartTry) >= 1.8 then
+			gl.lastStartTry = now
+			pcall(function() S.LocalPlayer:SetAttribute("GelasBolaUji", "mulai") end)
+			gl.status = "Auto mulai ronde Gelas Bola..."
+			F.pushModLog(gl, "Auto mulai/lanjut ronde Gelas Bola", UI.gelasLogLbl)
+		else
+			gl.status = ("Menunggu ronde (%s) • Skor: %s"):format(tostring(mode or "selesai"), F.formatScoreDot(tonumber(sim and sim.skor) or 0))
+		end
+		return
+	end
+
+	if mode and mode ~= "main" then
+		gl.status = "Status Gelas Bola: " .. tostring(mode)
+		return
+	end
+	if not sim then
+		gl.status = "Menyambungkan fisika GelasBolaApp..."
+		return
+	end
+
+	-- Tunggu cooldown drop asli (JEDA_JATUH = 0.55s) + tunggu bola tenang sebentar agar raycast akurat
+	if cd and now < (cd + 0.03) then return end
+	if (now - gl.lastDrop) < 0.60 then return end
+
+	local maxSpdSq = 0
+	for _, b in ipairs(sim.bola or {}) do
+		if type(b) == "table" and not b.mati then
+			local sp2 = (tonumber(b.vx) or 0) ^ 2 + (tonumber(b.vy) or 0) ^ 2
+			if sp2 > maxSpdSq then maxSpdSq = sp2 end
+		end
+	end
+	if maxSpdSq > (280 * 280) and (now - gl.lastDrop) < 1.15 then
+		gl.status = "Menunggu bola stabil sebelum bidik..."
+		return
+	end
+
+	local dropT = curT or gl.curT or 1
+	local bestX, plan = F.chooseBestGelasDropX(sim, dropT, nextT or gl.nextT)
+	gl.lastAimX = bestX
+	gl.lastPlan = plan
+
+	local prevNomor = tonumber(sim.nomor) or 0
+	-- Jalur 1 (Resmi Native GelasBolaApp): GelasBolaUji = "jatuh:<X>" (set v_u_218 + panggil v_u_429 langsung!)
+	pcall(function()
+		S.LocalPlayer:SetAttribute("GelasBolaUji", ("jatuh:%.2f"):format(bestX))
+	end)
+	-- Jalur 2 (Fallback langsung): jika sim.nomor tidak bertambah (mis. attribute belum memicu), panggil v_u_429 langsung
+	if (tonumber(sim.nomor) or 0) == prevNomor and gl.appDropFn then
+		if setupVal and gl.upX then pcall(setupVal, gl.appDropFn, gl.upX, bestX) end
+		pcall(gl.appDropFn)
+	end
+
+	local bName = F.getGelasBallInfo(dropT)
+	gl.lastDrop = now
+	if (tonumber(sim.nomor) or 0) > prevNomor then
+		gl.drops += 1
+		gl.status = ("%s -> %s (X=%.0f) • Skor %s"):format(bName, plan, bestX, F.formatScoreDot(tonumber(sim.skor) or 0))
+		if plan:find("MERGE") or plan:find("COMBO") or (gl.drops % 5 == 0) then
+			F.pushModLog(gl, ("#%d %s -> %s (X=%.0f | Skor %s)"):format(gl.drops, bName, plan, bestX, F.formatScoreDot(tonumber(sim.skor) or 0)), UI.gelasLogLbl)
+		end
+	else
+		gl.status = ("Bidik %s X=%.0f (%s)"):format(bName, bestX, plan)
 	end
 end
 
@@ -5370,16 +5783,16 @@ local function tw(obj, dur, props)
 end
 
 local function makeGlassCard(parent, props)
-	local p = { BackgroundColor3 = T.Card, BackgroundTransparency = (C.uiTheme == "light") and 0.08 or 0.22, BorderSizePixel = 0, Parent = parent }
+	local p = { BackgroundColor3 = T.Card, BackgroundTransparency = (C.uiTheme == "light") and 0.04 or 0.08, BorderSizePixel = 0, Parent = parent }
 	if props then for k, v in pairs(props) do p[k] = v end end
 	local f = New("Frame", p, {
 		New("UICorner", { CornerRadius = UDim.new(0, 12) }),
-		New("UIStroke", { Thickness = 1, Color = T.Stroke, Transparency = (C.uiTheme == "light") and 0.55 or 0.70 }),
+		New("UIStroke", { Thickness = 1.2, Color = T.Stroke, Transparency = (C.uiTheme == "light") and 0.42 or 0.45 }),
 	})
 	New("UIGradient", {
 		Rotation = 135,
-		Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(165, 220, 255)),
-		Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.86), NumberSequenceKeypoint.new(1, 0.96) }),
+		Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(226, 246, 255)),
+		Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.0), NumberSequenceKeypoint.new(1, 0.06) }),
 		Parent = f,
 	})
 	return f
@@ -6699,14 +7112,18 @@ function F.buildTasPages(pMain, pUpg)
 end
 
 function F.buildGelasPages(pMain, pInfo)
-	local lSc, rCard = F.hubMakeDual(pMain, "AUTO GELAS BOLA (SUIKA AI)", T.Lime, "MONITOR SUIKA MERGE AI", T.Cyan, 0.48)
-	F.hubAddSwitch(lSc, 2, "AKTIFKAN AUTO GELAS BOLA", "Cari kolom jatuh terbaik (gabung tier sama & anti tumpuk) lalu jatuhkan otomatis.", "autoGelasBola", function(on)
-		if not on then ST.gelas.status = "MATI" else ST.gelas.status = "Aktif — buka HP > Gelas Bola..." end
+	local lSc, rCard = F.hubMakeDual(pMain, "AUTO GELAS BOLA (SUIKA SMART AI)", T.Lime, "MONITOR SUIKA MERGE AI", T.Cyan, 0.48)
+	F.hubAddSwitch(lSc, 2, "AKTIFKAN AUTO GELAS BOLA", "Raycast fisika Suika: bidik bola warna sama + chain combo + anti-kubur.", "autoGelasBola", function(on)
+		if not on then ST.gelas.status = "MATI" else ST.gelas.lastScan = 0; ST.gelas.status = "Aktif — menyambungkan GelasBolaApp..." end
 		pcall(F.renderHubTab, "gelas", true)
 	end)
-	F.hubAddSwitch(lSc, 3, "AUTO LANJUT / MAIN LAGI", "Otomatis mulai ronde baru ketika permainan Gelas Bola selesai.", "gelasAutoLanjut")
-	New("TextLabel", { LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Cara pakai: Buka aplikasi HP > Gelas Bola di game, lalu aktifkan switch di atas. AI mengarahkan posisi X jatuh langsung ke engine GelasBolaApp.", Parent = lSc })
-	UI.gelasStatusLbl, UI.gelasStatsLbl, UI.gelasLogLbl = F.hubMakeMonitor(rCard, "Status: MATI", "Skor   : 0 | Rekor: 0\nBola   : 0 di gelas | Drop: 0\nEngine : Menunggu GelasBolaApp", "Log Auto Gelas Bola siap.")
+	F.hubAddSwitch(lSc, 3, "AUTO MULAI & ULANG (0 ROBUX)", "Otomatis klik MAIN/ULANG & tolak popup lanjut Robux agar klaim Rp aman.", "gelasAutoLanjut")
+	F.hubAddBtn(lSc, 4, "MULAI / LANJUTKAN RONDE SEKARANG", T.Cyan, T.Ink, function()
+		pcall(function() S.LocalPlayer:SetAttribute("GelasBolaUji", "mulai") end)
+		F.pushModLog(ST.gelas, "Manual: kirim perintah mulai GelasBola", UI.gelasLogLbl)
+	end)
+	New("TextLabel", { LayoutOrder = 5, Size = UDim2.new(1, 0, 0, 38), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 9, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Muted, Text = "Cara pakai: Buka HP > Gelas Bola, lalu nyalakan switch di atas. AI memakai GelasBolaUji native + raycast dinding miring gelas.", Parent = lSc })
+	UI.gelasStatusLbl, UI.gelasStatsLbl, UI.gelasLogLbl = F.hubMakeMonitor(rCard, "Status: MATI", "Bola   : - -> Berikut: -\nSkor   : 0 | Terbaik: 0\nAksi   : - | Drop: 0", "Log Auto Gelas Bola v7.1 siap.")
 
 	local g2 = makeGlassCard(pInfo, { Size = UDim2.fromScale(1, 1) })
 	New("TextLabel", { Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -24, 0, 16), BackgroundTransparency = 1, Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = T.Lime, Text = "TELEMETRI FISIKA GELAS BOLA", Parent = g2 })
@@ -7074,24 +7491,33 @@ function F.renderHubTab(pageId, force)
 	elseif pageId == "gelas" or pageId == "gelas_info" then
 		local gl = ST.gelas
 		local sim = gl.appState
-		local rek = lp and tonumber(lp:GetAttribute("GelasBolaRekor")) or 0
+		local rek = lp and tonumber(lp:GetAttribute("GelasBolaTerbaik") or lp:GetAttribute("GelasBolaRekor")) or 0
+		local curName = F.getGelasBallInfo(gl.curT or 1)
+		local nextName = F.getGelasBallInfo(gl.nextT or 1)
+		local nBalls = (sim and type(sim.bola) == "table") and #sim.bola or 0
 		if UI.gelasStatusLbl then UI.gelasStatusLbl.Text = "Status: " .. tostring(C.autoGelasBola and gl.status or "MATI") end
 		if UI.gelasStatsLbl then
-			UI.gelasStatsLbl.Text = ("Skor   : %s | Rekor: %s\nBola   : %d di gelas | Drop Sesi: %d\nHook   : %s"):format(
-				F.formatScoreDot(tonumber(sim and sim.skor) or 0), F.formatScoreDot(rek),
-				(sim and type(sim.bola) == "table") and #sim.bola or 0, gl.drops, gl.appDropFn and "TERHUBUNG" or "Buka HP > Gelas Bola"
+			UI.gelasStatsLbl.Text = ("Bola   : %s -> Berikut: %s | Mode: %s\nSkor   : %s | Terbaik: %s | Di Gelas: %d\nTarget : %s (X=%.0f) | Drop Sesi: %d"):format(
+				curName, nextName, tostring(gl.lastMode or "-"),
+				F.formatScoreDot(tonumber(sim and sim.skor) or 0), F.formatScoreDot(rek), nBalls,
+				tostring(gl.lastPlan or "-"), tonumber(gl.lastAimX) or 180, gl.drops
 			)
 		end
 		if pageId == "gelas_info" and UI.gelasInfoLbl then
-			local maxTier = 0
+			local maxT = 0
+			local maxName = "-"
 			if sim and type(sim.bola) == "table" then
-				for _, b in ipairs(sim.bola) do if (tonumber(b.tier) or 0) > maxTier then maxTier = tonumber(b.tier) end end
+				for _, b in ipairs(sim.bola) do
+					local bt = tonumber(b.t) or 0
+					if not b.mati and bt > maxT then maxT = bt; maxName = F.getGelasBallInfo(bt) end
+				end
 			end
-			UI.gelasInfoLbl.Text = ("Engine GelasBolaApp : %s\nSkor Live           : %s\nRekor Tertinggi     : %s\nBola di Gelas       : %d (Tier Tertinggi: %d)\nBola Berikutnya     : Tier %s\nTotal Drop Sesi     : %d\nStrategi AI         : Cari bola tier sama (merge instan) & hindari tumpukan tertinggi."):format(
-				gl.appDropFn and "TERHUBUNG (Native Suika Hook)" or "Standby (Buka HP > Gelas Bola)",
+			UI.gelasInfoLbl.Text = ("Engine GelasBolaApp : %s\nMode Ronde          : %s | Skala Gelas: %.2f\nSkor Live           : %s | Terbaik: %s\nBola Jatuh -> Next  : %s (#%d) -> %s (#%d)\nBola di Gelas       : %d (Terbesar: %s)\nStrategi Terakhir   : %s (X = %.1f)\nTotal Drop Sesi     : %d\nHeuristik AI        : Raycast dinding miring -> Merge Warna Sama -> Chain Combo (+1/+2) -> Anti-Kubur Bola Kecil -> Lembah Terendah."):format(
+				gl.readerFn and "TERHUBUNG (GelasBolaUji + Live Sim)" or "Standby (Buka HP > Gelas Bola)",
+				tostring(gl.lastMode or "-"), tonumber(sim and sim.sGelas) or 0.66,
 				F.formatScoreDot(tonumber(sim and sim.skor) or 0), F.formatScoreDot(rek),
-				(sim and type(sim.bola) == "table") and #sim.bola or 0, maxTier,
-				tostring(sim and sim.berikut or "-"), gl.drops
+				curName, tonumber(gl.curT) or 1, nextName, tonumber(gl.nextT) or 1,
+				nBalls, maxName, tostring(gl.lastPlan or "-"), tonumber(gl.lastAimX) or 180, gl.drops
 			)
 		end
 	elseif pageId == "rebirth" or pageId == "rebirth_buff" then
@@ -8180,13 +8606,13 @@ do
 		if C.autoBadut then pcall(F.stepAutoBadut) end
 		if C.autoSemir then pcall(F.stepAutoSemir) end
 		local now = os.clock()
+		if C.autoGelasBola then pcall(F.stepAutoGelasBola, now) end
 		if (now - lastBeat) < 0.5 then return end
 		lastBeat = now
 		local okT, errT = pcall(function()
 			-- Engine periodik ringan (tiap 0.5d hanya ketika switch aktif)
 			if C.autoAmplop then pcall(F.stepAutoAmplop) end
 			if C.autoRongsok then pcall(F.stepAutoRongsok, now) end
-			if C.autoGelasBola then pcall(F.stepAutoGelasBola, now) end
 			if C.autoKlaimKarier then pcall(F.stepAutoKarier, now) end
 			if C.autoKlaimMisi then pcall(F.stepAutoMisi, now) end
 			if C.autoBuffAmplop or C.autoUpgrade then pcall(F.stepAutoTasUpgrade, now) end
