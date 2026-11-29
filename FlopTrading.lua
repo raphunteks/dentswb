@@ -417,6 +417,18 @@ local ST = {
 	analysisById     = {},
 	aiVerdictById    = {},
 	aiPending60s     = {},
+	liveVal          = {
+		queue = {},
+		stats = {
+			h1  = { n = 0, dirHit = 0, bandHit = 0, errSum = 0 },
+			h5  = { n = 0, dirHit = 0, bandHit = 0, errSum = 0 },
+			h10 = { n = 0, dirHit = 0, bandHit = 0, errSum = 0 },
+		},
+		byId = {},
+		biasLog = 0,
+		lastRecJam = -1,
+		seeded = false,
+	},
 	memory           = { version = 1, assets = {}, ai60sStats = { total = 0, correct = 0, maePctSum = 0 } },
 	hermesBrain      = nil,
 
@@ -1399,7 +1411,7 @@ function F.pushWebSnapshot()
 		bot = {
 			autoTrade = C.autoTrade, paperTrade = C.paperTrade, noSellAtLoss = C.noSellAtLoss,
 			stylePreset = C.stylePreset, sisaDetik = F.getSisaDetik(), currentJam = ST.currentJam,
-			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v7.2",
+			agentThought = ST.agentThought, lastSyncErr = ST.lastSyncErr, scriptVersion = "v7.3",
 		},
 		holdings = holdings, market = market, history = history, news = news, sultanBoard = sultan,
 		hermes = {
@@ -2256,26 +2268,37 @@ function F.extractFeatures(id, hist, endIdx, jam, mem)
 		regime = "MEAN_REVERT"
 	end
 
-	-- Proyeksi Matematis Jujur v7.2 (PasarMesin2):
-	-- Di V2, TIDAK lagi menarik lurus ke meta.dasar lama! Gunakan anchor dinamis EMA20 + tren ter-damping + bias katalis Pasar2 + koridor probabilitas +-1.35 sigma!
-	local trendDrift = (qs.acf1 > 0.05 or math.abs(chg5t) >= trendTh)
-		and math.clamp(qs.avgRet5 * 0.45, -effVol * 0.85, effVol * 0.85) or 0
-	local catDrift = isV2 and (p2.bias * effVol * 0.90) or 0
-	local biasCorr = ST.hermesBrain and math.clamp((ST.hermesBrain.bias60sPct or 0) / 100, -effVol, effVol) * 0.25 or 0
+	-- Proyeksi Matematis Konsisten v7.3 (PasarMesin2 + Pasar2):
+	-- Peluruhan eksponensial mulus (ANTI-balik arah aneh di +5m->+10m!), mean-reversion dikecilkan saat tren/katalis searah, + auto-kalibrasi live!
+	local trendActive = (qs.acf1 > 0.04) or (math.abs(chg5t) >= trendTh * 0.55) or (math.abs(chg1t) >= effVol * 100 * 0.85)
+	local localSlope = trendActive
+		and math.clamp(qs.avgRet5 * 0.55 + (chg1t / 100) * 0.25, -effVol * 1.05, effVol * 1.05) or 0
+	local catDrift = isV2 and (p2.bias * effVol * 0.85) or 0
+	local liveBias = (ST.liveVal and tonumber(ST.liveVal.biasLog)) or 0
+	liveBias = math.clamp(liveBias, -effVol * 0.35, effVol * 0.35)
 	local dynAnchor = (qs.ema20 and qs.ema20 > 0) and qs.ema20 or ((hi12 + lo12) * 0.5)
 	local logVsAnchor = math.log(math.max(1e-6, price) / math.max(1e-6, dynAnchor))
+	-- Jangan tarik paksa kembali ke EMA20 ketika aset sedang dalam tren kuat atau ditekan katalis Pasar2!
+	local revWeight = 0.26
+	if regime == "TRENDING_DOWN" or regime == "SHOCK_DOWN" or (p2.bias or 0) <= -0.25 then
+		revWeight = 0.05
+	elseif regime == "TRENDING_UP" or regime == "SHOCK_UP" or (p2.bias or 0) >= 0.25 then
+		revWeight = 0.07
+	end
+	local stepDrift = localSlope + catDrift + liveBias
 	local function projK(k)
 		local pK
 		if isV2 then
-			-- Mean reversion halus ke EMA20 (bukan dasar V1!) + damped local drift + katalis Pasar2
-			local revStep = -logVsAnchor * (1 - (0.94 ^ k)) * 0.45
-			local drStep = (trendDrift + catDrift) * math.min(k, 5) * 0.65 + biasCorr
-			local maxMove = math.clamp(effVol * math.sqrt(k) * 1.4, 0.002, 0.06)
+			-- Geometric decay sum (1 - 0.86^k)/(1 - 0.86): mulus & monoton dari k=1 hingga k=10!
+			local decaySum = (1 - (0.86 ^ k)) / 0.14
+			local revStep = -logVsAnchor * (1 - (0.94 ^ k)) * revWeight
+			local drStep = stepDrift * decaySum * 0.55
+			local maxMove = math.clamp(effVol * math.sqrt(k) * 1.55, 0.002, 0.065)
 			local totLog = math.clamp(revStep + drStep, -maxMove, maxMove)
 			pK = price * math.exp(totLog)
 		else
 			local ouLog = xLog * ((1 - tarik) ^ k)
-			pK = dasar * math.exp(ouLog + trendDrift * math.min(k, 4) * 0.55 + biasCorr)
+			pK = dasar * math.exp(ouLog + localSlope * math.min(k, 4) * 0.55)
 		end
 		return pK, price > 0 and ((pK / price - 1) * 100) or 0
 	end
@@ -2283,12 +2306,12 @@ function F.extractFeatures(id, hist, endIdx, jam, mem)
 	local projP3, fc3m = projK(3)
 	local projP5, fc5m = projK(5)
 	local projP10, fc10m = projK(10)
-	local range60Low  = math.max(0.01, projP1  * math.exp(-effVol * 1.25))
-	local range60High = projP1  * math.exp(effVol * 1.25)
-	local projLo5m    = math.max(0.01, projP5  * math.exp(-effVol * math.sqrt(5) * 1.30))
-	local projHi5m    = projP5  * math.exp(effVol * math.sqrt(5) * 1.30)
-	local projLo10m   = math.max(0.01, projP10 * math.exp(-effVol * math.sqrt(10) * 1.35))
-	local projHi10m   = projP10 * math.exp(effVol * math.sqrt(10) * 1.35)
+	local range60Low  = math.max(0.01, projP1  * math.exp(-effVol * 1.35))
+	local range60High = projP1  * math.exp(effVol * 1.35)
+	local projLo5m    = math.max(0.01, projP5  * math.exp(-effVol * math.sqrt(5) * 1.35))
+	local projHi5m    = projP5  * math.exp(effVol * math.sqrt(5) * 1.35)
+	local projLo10m   = math.max(0.01, projP10 * math.exp(-effVol * math.sqrt(10) * 1.40))
+	local projHi10m   = projP10 * math.exp(effVol * math.sqrt(10) * 1.40)
 	local snr5m = math.abs(fc5m) / math.max(0.15, effVol * 100 * math.sqrt(5) * 0.65)
 	local signalQuality = "NOISE_SKIP"
 	if isBottomRebound or math.abs(p2.bias) >= 0.30 or snr5m >= 0.75 or regime == "TRENDING_UP" or regime == "SHOCK_DOWN" then
@@ -2459,7 +2482,133 @@ function F.evaluateAll(isNewTick)
 		end
 	end
 	if isNewTick and F.gradePending60sSignals() then dirty = true end
+	pcall(F.updateLiveValidator, isNewTick)
 	if dirty then F.saveMemory() end
+end
+
+-- Live Multi-Horizon Validator (+1m / +5m / +10m): menguji prediksi nyata & kalibrasi bias otomatis!
+local function lvAddStat(bucket, baseP, predP, loP, hiP, actP)
+	if not bucket or not baseP or baseP <= 0 or not actP or actP <= 0 or not predP or predP <= 0 then return end
+	bucket.n += 1
+	local errPct = math.abs(actP - predP) / actP * 100
+	bucket.errSum += errPct
+	if loP and hiP and actP >= loP and actP <= hiP then
+		bucket.bandHit += 1
+	end
+	local pChg = (predP - baseP) / baseP
+	local aChg = (actP - baseP) / baseP
+	local tol = 0.0012 -- +-0.12% zona datar wajar PasarMesin2
+	local dirOk = (math.abs(pChg) <= tol and math.abs(aChg) <= tol * 2.2)
+		or (pChg > 0 and aChg >= -tol * 0.5)
+		or (pChg < 0 and aChg <= tol * 0.5)
+	if dirOk then bucket.dirHit += 1 end
+end
+
+function F.getLiveValSummary(assetId)
+	local lv = ST.liveVal
+	if not lv then return nil end
+	local src = (assetId and lv.byId[assetId] and (lv.byId[assetId].h1.n >= 3)) and lv.byId[assetId] or lv.stats
+	local s1, s5, s10 = src.h1, src.h5, src.h10
+	if (s1.n or 0) <= 0 then return nil end
+	local function fmtH(s)
+		if (s.n or 0) <= 0 then return "-" end
+		return ("%d%%"):format(math.floor((s.bandHit / s.n) * 100 + 0.5))
+	end
+	local mae10 = (s10.n or 0) > 0 and (s10.errSum / s10.n) or (s1.errSum / math.max(1, s1.n))
+	local scope = (src == lv.stats) and "Pasar" or tostring(assetId)
+	return ("Val %s [Koridor +1m:%s +5m:%s +10m:%s | MAE %.2f%% | n=%d]"):format(
+		scope, fmtH(s1), fmtH(s5), fmtH(s10), mae10, s1.n
+	)
+end
+
+function F.updateLiveValidator(isNewTick)
+	local lv = ST.liveVal
+	local jam = tonumber(ST.currentJam) or 0
+	if not lv or jam <= 0 then return end
+
+	-- 1. Seed awal 1x dari walk-forward 12 tick terakhir di buffer 49 titik (agar bukti validasi langsung tampil saat boot!)
+	if not lv.seeded then
+		local seededCount = 0
+		for _, a in ipairs(ST.ASET_LIST) do
+			local h = ST.hargaMap[a.id]
+			if a.jenis ~= "Valas" and type(h) == "table" and #h >= 35 then
+				local mem = F.getAssetMem(a.id)
+				local bId = lv.byId[a.id]
+				if not bId then
+					bId = { h1 = { n = 0, dirHit = 0, bandHit = 0, errSum = 0 }, h5 = { n = 0, dirHit = 0, bandHit = 0, errSum = 0 }, h10 = { n = 0, dirHit = 0, bandHit = 0, errSum = 0 } }
+					lv.byId[a.id] = bId
+				end
+				for idx = #h - 14, #h - 10 do
+					local ft = F.extractFeatures(a.id, h, idx, jam - (#h - idx), mem)
+					if ft then
+						lvAddStat(lv.stats.h1,  ft.price, ft.projPrice1m,  ft.range60Low, ft.range60High, h[idx + 1])
+						lvAddStat(lv.stats.h5,  ft.price, ft.projPrice5m,  ft.projLo5m,   ft.projHi5m,    h[idx + 5])
+						lvAddStat(lv.stats.h10, ft.price, ft.projPrice10m, ft.projLo10m,  ft.projHi10m,   h[idx + 10])
+						lvAddStat(bId.h1,       ft.price, ft.projPrice1m,  ft.range60Low, ft.range60High, h[idx + 1])
+						lvAddStat(bId.h5,       ft.price, ft.projPrice5m,  ft.projLo5m,   ft.projHi5m,    h[idx + 5])
+						lvAddStat(bId.h10,      ft.price, ft.projPrice10m, ft.projLo10m,  ft.projHi10m,   h[idx + 10])
+						seededCount += 1
+					end
+				end
+			end
+		end
+		if seededCount > 0 then lv.seeded = true end
+	end
+
+	-- 2. Evaluasi antrean prediksi live yang sudah mencapai +1m, +5m, atau +10m!
+	local keep = {}
+	for i = 1, #lv.queue do
+		local q = lv.queue[i]
+		local dt = jam - (q.jam or 0)
+		local curP = F.getAssetPrice(q.id)
+		local bId = lv.byId[q.id]
+		if not bId then
+			bId = { h1 = { n = 0, dirHit = 0, bandHit = 0, errSum = 0 }, h5 = { n = 0, dirHit = 0, bandHit = 0, errSum = 0 }, h10 = { n = 0, dirHit = 0, bandHit = 0, errSum = 0 } }
+			lv.byId[q.id] = bId
+		end
+		if curP and curP > 0 then
+			if not q.done1 and dt >= 1 then
+				q.done1 = true
+				lvAddStat(lv.stats.h1, q.baseP, q.p1, q.lo1, q.hi1, curP)
+				lvAddStat(bId.h1, q.baseP, q.p1, q.lo1, q.hi1, curP)
+				-- Auto-kalibrasi bias EMA lembut dari error +1m nyata
+				local logErr = math.log(curP / math.max(1e-6, q.p1))
+				lv.biasLog = math.clamp((lv.biasLog or 0) * 0.90 + math.clamp(logErr, -0.01, 0.01) * 0.10, -0.0025, 0.0025)
+			end
+			if not q.done5 and dt >= 5 then
+				q.done5 = true
+				lvAddStat(lv.stats.h5, q.baseP, q.p5, q.lo5, q.hi5, curP)
+				lvAddStat(bId.h5, q.baseP, q.p5, q.lo5, q.hi5, curP)
+			end
+			if not q.done10 and dt >= 10 then
+				q.done10 = true
+				lvAddStat(lv.stats.h10, q.baseP, q.p10, q.lo10, q.hi10, curP)
+				lvAddStat(bId.h10, q.baseP, q.p10, q.lo10, q.hi10, curP)
+			end
+		end
+		if not q.done10 and dt < 16 then
+			table.insert(keep, q)
+		end
+	end
+	lv.queue = keep
+
+	-- 3. Catat snapshot prediksi baru 1x per tick jam baru untuk seluruh aset aktif!
+	if (isNewTick or lv.lastRecJam < 0) and lv.lastRecJam ~= jam then
+		lv.lastRecJam = jam
+		for _, a in ipairs(ST.ASET_LIST) do
+			local info = ST.analysisById[a.id]
+			if a.jenis ~= "Valas" and info and info.price and info.projPrice1m and info.projPrice10m then
+				table.insert(lv.queue, {
+					id = a.id, jam = jam, baseP = info.price,
+					p1 = info.projPrice1m, lo1 = info.range60Low, hi1 = info.range60High,
+					p5 = info.projPrice5m, lo5 = info.projLo5m, hi5 = info.projHi5m,
+					p10 = info.projPrice10m, lo10 = info.projLo10m, hi10 = info.projHi10m,
+					done1 = false, done5 = false, done10 = false,
+				})
+			end
+		end
+		while #lv.queue > 260 do table.remove(lv.queue, 1) end
+	end
 end
 
 -- Auto-Hitung Akurasi Sinyal 60 Detik (Hit Rate Tracker Realtime)
@@ -7945,14 +8094,26 @@ function F.drawChart(id, hist)
 	local p5m   = useAi and aiV.price5m  or (info and info.projPrice5m)
 	local p10m  = useAi and aiV.price10m or (info and info.projPrice10m)
 
-	-- Skala Y MURNI 12 jam pasar (sinkron 100% dengan FlopApp.lua: hi12/lo12 + padding 12%, anti gepeng!)
+	-- Skala Y adaptif 12J + koridor proyeksi (+1m..+10m) agar garis tengah & bawah (Merah) TIDAK PERNAH terpotong di tepi bawah/atas!
 	local lo12, hi12 = math.huge, -math.huge
 	for _, v in ipairs(hist) do
 		if v < lo12 then lo12 = v end
 		if v > hi12 then hi12 = v end
 	end
-	local span = math.max(hi12 - lo12, hi12 * 0.002, 1e-6)
-	local lo, hi = lo12 - span * 0.12, hi12 + span * 0.12
+	local span12 = math.max(hi12 - lo12, hi12 * 0.002, 1e-6)
+	local loView, hiView = lo12, hi12
+	local function expandView(val)
+		if type(val) ~= "number" or val <= 0 then return end
+		local minAllow = lo12 - span12 * 0.65
+		local maxAllow = hi12 + span12 * 0.65
+		local cv = math.clamp(val, minAllow, maxAllow)
+		if cv < loView then loView = cv end
+		if cv > hiView then hiView = cv end
+	end
+	expandView(p1m); expandView(p5m); expandView(p10m)
+	if info then expandView(info.projLo10m); expandView(info.projHi10m) end
+	local span = math.max(hiView - loView, hi12 * 0.002, 1e-6)
+	local lo, hi = loView - span * 0.10, hiView + span * 0.10
 	local rawW, rawH = UI.chartCanvas.AbsoluteSize.X, UI.chartCanvas.AbsoluteSize.Y
 	local w = rawW >= 40 and rawW or 380
 	local h = rawH >= 24 and rawH or 76
@@ -8000,6 +8161,8 @@ function F.drawChart(id, hist)
 		})
 	end
 	local curY = yOf(hist[n])
+	-- Garis pemisah vertikal tipis batas NOW (akhir 12j historis vs awal proyeksi +1m..+10m)
+	New("Frame", { BorderSizePixel = 0, BackgroundColor3 = T.Stroke, BackgroundTransparency = 0.65, Position = UDim2.fromOffset(histW, 0), Size = UDim2.new(0, 1, 1, 0), Parent = UI.chartCanvas })
 	New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(histW, curY), Size = UDim2.fromOffset(7, 7), BackgroundColor3 = lineCol, BorderSizePixel = 0, Parent = UI.chartCanvas }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 
 	-- Helper gambar polyline tipis
@@ -8023,16 +8186,17 @@ function F.drawChart(id, hist)
 		local x1m  = histW + futW * 0.10
 		local x3m  = histW + futW * 0.30
 		local x5m  = histW + futW * 0.50
-		local x10m = w
-		-- Gambar koridor probabilitas atas (+1.35 sigma) & bawah (-1.35 sigma) agar realistis terhadap noise PasarMesin2!
+		local x10m = w - 3
+		-- Gambar koridor probabilitas atas (+1.40 sigma) & bawah (-1.40 sigma) secara UTUH!
 		if info and info.projHi5m and info.projHi10m and info.projLo5m and info.projLo10m then
-			drawPoly({ { histW, curY }, { x1m, yClamp(info.range60High or p1m) }, { x5m, yClamp(info.projHi5m) }, { x10m, yClamp(info.projHi10m) } }, T.Green, 1.2, 0.45)
-			drawPoly({ { histW, curY }, { x1m, yClamp(info.range60Low or p1m) }, { x5m, yClamp(info.projLo5m) }, { x10m, yClamp(info.projLo10m) } }, T.Red, 1.2, 0.45)
+			drawPoly({ { histW, curY }, { x1m, yClamp(info.range60High or p1m) }, { x5m, yClamp(info.projHi5m) }, { x10m, yClamp(info.projHi10m) } }, T.Green, 1.3, 0.38)
+			drawPoly({ { histW, curY }, { x1m, yClamp(info.range60Low or p1m) }, { x5m, yClamp(info.projLo5m) }, { x10m, yClamp(info.projLo10m) } }, T.Red, 1.3, 0.38)
 		end
-		-- Garis proyeksi tengah proporsional (+1m, +3m, +5m, +10m)
+		-- Garis proyeksi tengah proporsional (+1m, +3m, +5m, +10m) + titik penanda +5m & +10m
 		local pts = { { histW, curY }, { x1m, yClamp(p1m) }, { x3m, yClamp(p3m) }, { x5m, yClamp(p5m) }, { x10m, yClamp(p10m) } }
-		drawPoly(pts, pCol, 2.0, 0.12)
-		New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(w, pts[#pts][2]), Size = UDim2.fromOffset(6, 6), BackgroundColor3 = pCol, BorderSizePixel = 0, Parent = UI.chartCanvas }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+		drawPoly(pts, pCol, 2.2, 0.08)
+		New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x5m, pts[4][2]), Size = UDim2.fromOffset(4, 4), BackgroundColor3 = pCol, BorderSizePixel = 0, Parent = UI.chartCanvas }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+		New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x10m, pts[5][2]), Size = UDim2.fromOffset(6, 6), BackgroundColor3 = pCol, BorderSizePixel = 0, Parent = UI.chartCanvas }, { New("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 	end
 
 	UI.chartHiLbl.Text = "Tertinggi: " .. F.formatRp(hi12) .. " | Terendah: " .. F.formatRp(lo12)
@@ -8102,7 +8266,8 @@ function F.refreshDetail()
 		UI.aiVerdictLbl.TextColor3 = pr.color
 	elseif pv then
 		local actTxt = pv.canBuy and ("BELI %d%% (%s)"):format(pv.allocPct, F.formatRp(pv.estOrderRp)) or (pv.action .. " (0%)")
-		local line4 = pv.posNote ~= "" and pv.posNote or "Klik 'Analisa Fisika FLOP' untuk audit lengkap + Top 3 Pasar (0ms, non-AI)."
+		local valTxt = F.getLiveValSummary(ST.selectedAsset)
+		local line4 = pv.posNote ~= "" and (pv.posNote .. (valTxt and (" • " .. valTxt) or "")) or (valTxt or "Klik 'Analisa Fisika FLOP' untuk audit lengkap + Top 3 Pasar (0ms, non-AI).")
 		UI.aiVerdictLbl.Text = ("FISIKA FLOP [%s | Skor %d/100] -> %s • Suasana %s (Span %.1f%%)\n%s\nEntry <=%s | TP Cepat %s | TP Normal %s | +10m %s (Net %+.2f%%)\n%s"):format(
 			pv.tierTag, pv.physScore, actTxt, pv.suasana, pv.span12Pct,
 			pv.why,
